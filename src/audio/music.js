@@ -27,7 +27,7 @@ export function createMusic({ bus, store }) {
   let db = null, input = null, url = null, primed = false, priming = false;
   let current = null, wanted = false, userPaused = false, hiddenPaused = false, fails = 0, bag = [], history = [];
   let volume = store.get('musicVolume', 0.8), shuffle = store.get('musicShuffle', false), duckAmt = 0;
-  let ctx = null, gVol = null, gDuck = null;
+  let ctx = null, gVol = null, gDuck = null, pending = null; // pending: posição pedida antes de o arquivo abrir
 
   const el = document.createElement('audio');
   el.preload = 'auto'; el.setAttribute('playsinline', '');
@@ -84,7 +84,7 @@ export function createMusic({ bus, store }) {
 
   function load(t) {
     if (url) URL.revokeObjectURL(url);
-    priming = false; current = t; url = URL.createObjectURL(blobs.get(t.id)); el.src = url;
+    priming = false; pending = null; current = t; url = URL.createObjectURL(blobs.get(t.id)); el.src = url;
   }
   function start(t, fromGesture) {
     if (!t) { wanted = false; change(); return; }
@@ -109,7 +109,7 @@ export function createMusic({ bus, store }) {
   function advance(dir, gesture) {
     const from = current, t = pickNext(dir);
     if (t && from && dir > 0) { history.push(from.id); if (history.length > 60) history.shift(); }
-    if (t && t === current) el.currentTime = 0;
+    if (t && t === current) { pending = null; el.currentTime = 0; }
     if (t) start(t, gesture); else stop();
   }
   function stop() { wanted = false; el.pause(); change(); }
@@ -121,6 +121,12 @@ export function createMusic({ bus, store }) {
     if (!current || priming || !el.src) return;
     current.broken = true; if (++fails <= tracks.length && wanted) advance(1); else stop();
   });
+
+  // no iOS a duração e a busca só existem depois dos metadados
+  const place = () => { if (pending == null || priming || el.readyState < 1) return; const t = pending; pending = null; try { el.currentTime = t; } catch (e) { console.warn(e); } };
+  el.addEventListener('loadedmetadata', place);
+  el.addEventListener('durationchange', () => { if (!priming && current && Number.isFinite(el.duration) && el.duration > 0 && Math.abs(el.duration - (current.duration || 0)) > 0.5) { current.duration = el.duration; save(current); change(); } });
+  const length = () => (!current ? 0 : !priming && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : current.duration || 0);
 
   const applyGain = () => {
     const d = 1 - 0.78 * duckAmt, v = volume * volume; // curva de volume perceptiva
@@ -155,10 +161,19 @@ export function createMusic({ bus, store }) {
       userPaused = false; start(current && current.selected && !current.broken ? current : pickNext(1), true);
     },
     next() { userPaused = false; advance(1, true); },
-    prev() { userPaused = false; if (el.currentTime > 4 && current) { el.currentTime = 0; start(current, true); } else advance(-1, true); },
+    prev() { userPaused = false; if (api.position > 4 && current) { pending = null; el.currentTime = 0; start(current, true); } else advance(-1, true); },
     get playing() { return wanted; },
     get current() { return current; },
-    get position() { return current && !priming ? el.currentTime : 0; },
+    get position() { return current && !priming ? pending ?? el.currentTime : 0; },
+    get duration() { return length(); },
+    // vai para `sec`; funciona tocando ou em pausa
+    seek(sec) {
+      if (!current) return; const d = length();
+      pending = Math.max(0, d ? Math.min(sec, d - 0.4) : sec); place();
+      if (wanted && el.paused) el.play()?.catch(() => {});
+      change();
+    },
+    skip(delta) { if (current) api.seek(api.position + delta); else api.playPause(); },
     get volume() { return volume; },
     setVolume(v) { volume = Math.max(0, Math.min(1, v)); store.set('musicVolume', volume); applyGain(); change(); },
     get shuffle() { return shuffle; },

@@ -6,7 +6,12 @@ export const PROBE = 2;
 const HEAD = 16, enc = (v) => Math.round(255 * Math.sqrt(Math.min(1, v / BAKE_MAX)));
 export const dec = (v) => (v / 255) ** 2 * BAKE_MAX;
 export const probeRange = (st) => { const a = Math.floor(st.s0 / PROBE), z = Math.ceil(st.s1 / PROBE); return [a, z - a + 1]; };
-export function stagePoints(track, k) { const [a, n] = probeRange(track.stages[k]); return Array.from({ length: n }, (_, i) => { const p = track.sample(Math.min(track.length - .01, (a + i) * PROBE)); return [p.x, p.y + 1.15, p.z]; }); }
+export function stagePoints(track, k) {
+  const [a, n] = probeRange(track.stages[k]), at = (t, s) => { const p = t.raw(Math.min(t.length - .01, s)); return [p.x, p.y + 1.15, p.z]; };
+  return [...Array.from({ length: n }, (_, i) => at(track, (a + i) * PROBE)), ...track.branches.filter((b) => b.stage === k).flatMap((b) => Array.from({ length: branchProbes(b) }, (_, i) => at(b.track, i * PROBE)))]; }
+// as sondas dos caminhos errados vêm depois das da prova, na ordem de track.branches
+export const branchProbes = (b) => Math.ceil(b.track.length / PROBE) + 1;
+export function branchProbeStart(track, b) { let o = probeRange(track.stages[b.stage])[1]; for (const q of track.branches) { if (q === b) return o; if (q.stage === b.stage) o += branchProbes(q); } return o; }
 
 export function* bakePart(b, points, sky, o) {
   const it = b.samples(sky, o); let r; while (!(r = it.next()).done) yield r.value * .96;

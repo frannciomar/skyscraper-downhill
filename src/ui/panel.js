@@ -1,10 +1,11 @@
 // Painel digital do guidão: o único menu do jogo. Tela refletiva clara, como a dos ciclocomputadores,
-// para ser lida ao sol; na pista ela apaga e sobra só o monograma.
-import { THEMES, GAME } from '../core/config.js';
+// para ser lida ao sol. Na pista ela escurece e mostra, bem grande, só vidas, combo, pontos e o desafio da vez.
+import { THEMES, GAME, MAX_LIVES } from '../core/config.js';
+import { fmt } from '../game/score.js';
 import { FONT, drawLogo, drawMark, logo, nameLines } from './brand.js';
 
 const W = 1024, H = 768, M = 20, HEAD = 128;
-const C = { paper: '#dcdfd6', tile: '#c5c9be', ink: '#14181a', mute: '#535a59', light: '#f2f3ec', dim: '#8d9592', warn: '#b3141f' };
+const C = { paper: '#dcdfd6', tile: '#c5c9be', ink: '#14181a', mute: '#535a59', light: '#f2f3ec', dim: '#8d9592', warn: '#b3141f', night: '#0b0e0f', off: '#353c3f', alert: '#e3202f' };
 
 const LEVELS = [
   { id: 'burj', name: 'Burj Khalifa', place: 'Dubai, em obras', art: 'M46 100V74H50V48H54V26H57V2H59V26H62V40H66V60H70V80H74V100Z' },
@@ -32,7 +33,7 @@ const time = (s) => {
 };
 const short = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '');
 
-export function createPanel({ THREE, store, music, audio, level, onAction }) {
+export function createPanel({ THREE, store, music, audio, level, score, onAction }) {
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
   const g = canvas.getContext('2d', { alpha: false });
   const texture = new THREE.CanvasTexture(canvas);
@@ -41,7 +42,7 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
 
   let theme = THEMES[0], root = 'home', stack = [], data = null, hits = [], dirty = true;
   let clock = 0, press = null, minute = '', scroll = 0, asking = null, askUntil = 0, notice = null, playingWas = false, page = 'pista', lastV = 0, lastDrag = 0;
-  let problem = null;
+  let problem = null, grabbed = null, scrub = null, seen = -1, blink = false;
 
   // Perfil de descida real da fase, desenhado como altimetria.
   const elevation = (() => {
@@ -99,22 +100,48 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
     const to = (px) => { set(clamp((px - x - 22) / (w - 44))); dirty = true; };
     on(x - 20, y, w + 40, h, to, { id, slide: to, sound: 'tap' });
   }
-  const speaker = (x, y, color) => {
-    shape('M0 14H12L28 0V48L12 34H0Z', x, y, 1.15, color);
-    g.strokeStyle = color; g.lineWidth = 7; g.beginPath(); g.arc(x + 34, y + 27, 18, -0.8, 0.8); g.stroke();
+  // volume com nome: o mesmo controle na Música e nos Ajustes
+  function volumeRow(name, y, h, value, set, id) {
+    text(name, M + 8, y + h / 2 + 18, 52, C.ink, { weight: 700, max: 224 });
+    slider(276, y, W - 276 - M - 8, h, value, set, id);
+  }
+  const volumes = (y, h) => {
+    volumeRow('Música', y, h, music.volume ?? 1, (v) => music.setVolume?.(v), 'mvol');
+    volumeRow('Ambiente', y + h, h, audio.volume ?? 1, (v) => audio.setVolume?.(v), 'svol');
   };
+  // linha do tempo: arrastar mostra o ponto escolhido; a música só pula quando o dedo solta
+  function timeline(y, h) {
+    const d = music.duration || current()?.duration || 0, live = music.position || 0, pos = scrub != null ? scrub * d : live, x = 176, w = W - 2 * x, mid = y + h / 2;
+    text(short(pos), M + 4, mid + 18, 50, scrub != null ? C.warn : C.ink, { weight: 700, max: 146 });
+    text(d ? short(d) : '--:--', W - M - 4, mid + 18, 50, C.mute, { align: 'right', weight: 700, max: 146 });
+    const k = d ? clamp(pos / d) : 0, kx = x + 22 + (w - 44) * k;
+    rect(x, mid - 18, w, 36, C.tile); rect(x, mid - 18, kx - x, 36, C.ink); rect(kx - 22, mid - 46, 44, 92, C.ink); rect(kx - 11, mid - 35, 22, 70, theme.accent);
+    if (!d) return;
+    const at = (px) => clamp((px - x - 22) / (w - 44));
+    on(x - 30, y, w + 60, h, (px) => music.seek?.(at(px) * d), { id: 'seek', slide: (px) => { scrub = at(px); dirty = true; }, drop: () => { if (scrub != null) music.seek?.(scrub * d); scrub = null; dirty = true; } });
+  }
+  const HEART = 'M50 92L8 48C-12 24 12-6 38 8Q46 13 50 22Q54 13 62 8C88-6 112 24 92 48Z';
+  function hearts(x, y, size, step, n, full, empty, lost = -1) {
+    for (let i = 0; i < MAX_LIVES; i++) shape(HEART, x + i * step, y, size / 100, i < n ? full : i === lost && blink ? C.light : empty);
+  }
 
   // ---------- ícones dos blocos da tela inicial ----------
   const icon = {
     fases(x, y, c) { shape(LEVELS[0].art, x - 24, y, 0.92, c); shape(LEVELS[2].art, x + 26, y + 30, 0.62, c); },
     musica(x, y, c) { shape('M30 0L84 -10V62A17 13 0 1 1 72 50V16L42 22V74A17 13 0 1 1 30 62Z', x + 4, y + 12, 1, c); },
     temas(x, y) { [theme.accent, C.ink, theme.accent2].forEach((k, i) => shape('M22 0H48L26 88H0Z', x + i * 32, y + 4, 1, k)); },
+    desafios(x, y, c) { shape('M12 0H24V88H12ZM24 4H90L74 27L90 50H24Z', x, y, 1, c); },
+    como(x, y, c) { g.lineWidth = 13; g.strokeStyle = c; g.beginPath(); g.arc(x + 46, y + 28, 24, Math.PI * 0.95, Math.PI * 2.35); g.lineTo(x + 46, y + 64); g.stroke(); rect(x + 39, y + 74, 14, 14, c); },
     ajustes(x, y, c) { [[18, 62], [48, 24], [78, 74]].forEach(([dy, dx]) => { rect(x, y + dy - 4, 96, 8, c); rect(x + dx - 10, y + dy - 15, 20, 30, c); }); },
   };
 
   // ---------- telas ----------
   let metres = 0;
   const BUILD = `${GAME.stage} · BUILD ${GAME.build}`;
+  const foot = () => {
+    if (!score.best) { text(BUILD, W / 2, 736, 46, C.mute, { align: 'center', weight: 700 }); return; }
+    text(`Recorde ${fmt(score.best)}`, M + 8, 736, 50, C.ink, { weight: 700, max: 560 }); text(BUILD, W - M - 8, 736, 40, C.mute, { align: 'right', weight: 700, max: 390 });
+  };
   const screens = {
     // A caminho do prédio: ainda não dá para saltar.
     approach() {
@@ -123,7 +150,7 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
       text('A caminho do salto', W / 2, 408, 62, C.light, { align: 'center', weight: 800, max: W - 90 });
       text(`${metres} m`, W / 2, 530, 112, theme.accent, { align: 'center', weight: 800 });
       text('Toque no painel: menu', W / 2, 662, 62, C.ink, { align: 'center', max: W - 60 });
-      text(BUILD, W / 2, 736, 46, C.mute, { align: 'center', weight: 700 });
+      foot();
     },
     // Painel visto de cima da bike, antes da largada: o menu só abre quando tocam nele.
     standby() {
@@ -132,7 +159,7 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
       text(desktop ? 'Segure o mouse' : 'Segure a tela', W / 2, 430, 86, C.light, { align: 'center', weight: 800, max: W - 90 });
       text('para saltar', W / 2, 530, 86, theme.accent, { align: 'center', weight: 800, max: W - 90 });
       text('Toque no painel: menu', W / 2, 662, 62, C.ink, { align: 'center', max: W - 60 });
-      text(BUILD, W / 2, 736, 46, C.mute, { align: 'center', weight: 700 });
+      foot();
     },
     home() {
       if (!drawLogo(g, M + 2, 10, 346, C.ink)) {
@@ -142,24 +169,38 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
       }
       minute = now(); text(minute, W - M - 4, 74, 62, C.ink, { align: 'right' });
 
-      const y = 100, h = 292, inv = isPressed('jump');
+      const y = 100, h = 262, inv = isPressed('jump');
       rect(M, y, W - 2 * M, h, inv ? theme.accent : C.ink);
       g.save(); g.beginPath(); g.rect(M, y, W - 2 * M, h); g.clip();
       profile(M, y + 34, W - 2 * M, h - 34, inv ? C.ink : theme.accent);
       g.restore();
       // Título na parte vazia da altimetria (à direita, onde a pista já desceu)
       const col = inv ? C.ink : C.light;
-      text('Saltar', W - M - 34, y + 104, 112, col, { align: 'right', weight: 800 });
-      text(level?.name || LEVELS[0].name, W - M - 34, y + 158, 42, col, { align: 'right', max: 470 });
+      text('Saltar', W - M - 34, y + 100, 108, col, { align: 'right', weight: 800 });
+      text(score.best ? `Recorde ${fmt(score.best)}` : level?.name || LEVELS[0].name, W - M - 34, y + 152, 44, col, { align: 'right', max: 470 });
       on(M, y, W - 2 * M, h, jump, { id: 'jump', sound: 'start' });
 
-      const w = (W - 2 * M - 14) / 2, th = 164;
-      [['fases', 'Fases'], ['musica', 'Música'], ['temas', 'Temas'], ['ajustes', 'Ajustes']].forEach(([id, name], i) => {
-        const x = M + (i % 2) * (w + 14), ty = y + h + 14 + (i >> 1) * (th + 14);
-        const c = button(id, x, ty, w, th, () => go(id));
-        icon[id](x + 36, ty + 34, c);
-        text(name, x + 172, ty + 104, 66, c, { max: w - 190 });
+      const w = (W - 2 * M - 28) / 3, th = 179;
+      [['fases', 'Fases'], ['musica', 'Música'], ['desafios', 'Desafios'], ['temas', 'Temas'], ['ajustes', 'Ajustes'], ['como', 'Ajuda']].forEach(([id, name], i) => {
+        const x = M + (i % 3) * (w + 14), ty = y + h + 14 + Math.floor(i / 3) * (th + 14);
+        const c = button(id, x, ty, w, th, () => { if (id === 'como') page = desktop ? 'pc' : 'pista'; go(id); });
+        icon[id](x + w / 2 - 48, ty + 20, c);
+        text(name, x + w / 2, ty + 160, 56, c, { align: 'center', weight: 700, max: w - 24 });
       });
+    },
+
+    desafios() {
+      header('Desafios');
+      const all = score.list, n = Math.max(1, Math.ceil(all.length / 6)); scroll = ((scroll % n) + n) % n;
+      text(`${all.filter((c) => score.ever.has(c.id)).length} de ${all.length} feitos`, W - M - 8, 84, 50, C.mute, { align: 'right', weight: 700, max: 400 });
+      const w = (W - 2 * M - 14) / 2, h = 154;
+      all.slice(scroll * 6, scroll * 6 + 6).forEach((c, i) => {
+        const x = M + (i % 2) * (w + 14), y = HEAD + Math.floor(i / 2) * (h + 12), ok = score.ever.has(c.id), col = ok ? C.light : C.ink;
+        rect(x, y, w, h, ok ? C.ink : C.tile);
+        text(c.text, x + 26, y + 62, 54, col, { weight: 700, max: w - (ok ? 120 : 50) }); if (ok) line([[x + w - 84, y + 46], [x + w - 64, y + 66], [x + w - 30, y + 26]], theme.accent, 11);
+        text(c.place, x + 26, y + 104, 36, ok ? C.light : C.mute, { max: w - 50 }); text(`${fmt(c.pts)} pontos`, x + 26, y + 140, 32, ok ? theme.accent2 : C.mute, { weight: 700 });
+      });
+      label('more', M, 628, W - 2 * M, 122, `Ver mais (${scroll + 1} de ${n})`, () => { scroll++; }, { size: 56 });
     },
 
     fases() {
@@ -182,37 +223,29 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
       header('Música');
       const list = music.tracks || [], cur = current();
       if (!list.length) {
-        g.save(); g.translate(W / 2 - 112, 186); g.scale(2.3, 2.3); icon.musica(0, 0, C.ink); g.restore();
-        text('Desça ouvindo as suas músicas', W / 2, 472, 58, C.ink, { align: 'center', weight: 700, max: W - 80 });
-        text(problem?.text || 'Escolha uma ou várias deste aparelho', W / 2, 530, 42, problem ? C.warn : C.mute, { align: 'center', max: W - 80 });
-        label('pick', M, 580, W - 2 * M, 168, 'Escolher músicas', () => music.pick?.(), { dark: true, size: 74 });
+        text('Desça ouvindo as suas músicas', W / 2, 206, 60, C.ink, { align: 'center', weight: 700, max: W - 80 });
+        text(problem?.text || 'Escolha uma ou várias deste aparelho', W / 2, 264, 42, problem ? C.warn : C.mute, { align: 'center', max: W - 80 });
+        label('pick', M, 300, W - 2 * M, 160, 'Escolher músicas', () => music.pick?.(), { dark: true, size: 74 });
+        volumes(478, 140);
         return;
       }
       const chosen = list.filter((t) => t.selected).length;
       label('list', 610, 8, W - M - 610, 112, `Lista (${chosen})`, () => { scroll = 0; go('lista'); }, { size: 52 });
-      text(cur?.name || (chosen ? 'Pronto para tocar' : 'Marque músicas na lista'), M + 8, 198, 60, C.ink, { weight: 700, max: W - 2 * M - 16 });
-      const pos = music.position, dur = cur?.duration;
-      const status = music.playing ? 'Tocando' : 'Em pausa';
-      if (problem) text(problem.text, M + 8, 246, 40, C.warn, { max: W - 2 * M - 16, min: 0.8 });
-      else text(cur ? (pos != null && dur ? `${short(pos)} de ${short(dur)}` : status) : `${list.length} no aparelho`, M + 8, 246, 40, C.mute);
-      if (cur && dur && pos != null && !problem) { rect(300, 230, W - 300 - M, 8, C.tile); rect(300, 230, (W - 300 - M) * clamp(pos / dur), 8, C.ink); }
+      if (problem) text(problem.text, M + 8, 186, 46, C.warn, { max: W - 2 * M - 16, min: 0.8 });
+      else text(cur?.name || (chosen ? 'Pronto para tocar' : 'Marque músicas na lista'), M + 8, 188, 58, C.ink, { weight: 700, max: W - 2 * M - 16 });
+      timeline(206, 122);
 
-      const y = 270, h = 176, s = 250, mid = W - 2 * M - 2 * s - 28;
-      let c = button('prev', M, y, s, h, () => music.prev?.());
-      shape('M0 0H12V80H0ZM74 0V80L16 40Z', M + s / 2 - 37, y + h / 2 - 40, 1, c);
-      c = button('play', M + s + 14, y, mid, h, () => music.playPause?.(), { dark: true });
-      const px = M + s + 14 + mid / 2;
-      if (music.playing) { rect(px - 40, y + 38, 28, 100, c); rect(px + 12, y + 38, 28, 100, c); } else shape('M0 0L92 52L0 104Z', px - 38, y + 36, 1, c);
-      c = button('next', W - M - s, y, s, h, () => music.next?.());
-      shape('M0 0V80L58 40ZM62 0H74V80H62Z', W - M - s / 2 - 37, y + h / 2 - 40, 1, c);
-
-      speaker(M + 12, 494, C.ink);
-      slider(124, 446, W - 124 - M - 8, 150, music.volume ?? 1, (v) => music.setVolume?.(v), 'mvol');
-
-      const w = (W - 2 * M - 14) / 2, by = 598, bh = 150, sh = !!music.shuffle;
-      c = button('shuffle', M, by, w, bh, () => music.setShuffle?.(!music.shuffle), { dark: sh });
-      text('Aleatória', M + 34, by + 94, 56, c); toggle(M + w - 142, by + 48, sh);
-      label('add', M + w + 14, by, w, bh, 'Adicionar', () => music.pick?.(), { size: 56 });
+      const y = 338, h = 158, gap = 12, mid = 232, s = (W - 2 * M - mid - 4 * gap) / 4, cy = y + h / 2;
+      let x = M, c = button('prev', x, y, s, h, () => music.prev?.());
+      shape('M0 0H12V80H0ZM74 0V80L16 40Z', x + s / 2 - 37, cy - 40, 1, c); x += s + gap;
+      const leap = (id, d) => { const k = button(id, x, y, s, h, () => music.skip?.(d)); text(d < 0 ? '−10' : '+10', x + s / 2, cy + 14, 72, k, { align: 'center', weight: 800 }); text('segundos', x + s / 2, cy + 56, 32, k, { align: 'center', max: s - 16 }); x += s + gap; };
+      leap('back10', -10);
+      c = button('play', x, y, mid, h, () => music.playPause?.(), { dark: true });
+      if (music.playing) { rect(x + mid / 2 - 40, cy - 48, 28, 96, c); rect(x + mid / 2 + 12, cy - 48, 28, 96, c); } else shape('M0 0L92 52L0 104Z', x + mid / 2 - 38, cy - 52, 1, c);
+      x += mid + gap; leap('fwd10', 10);
+      c = button('next', x, y, s, h, () => music.next?.());
+      shape('M0 0V80L58 40ZM62 0H74V80H62Z', x + s / 2 - 37, cy - 40, 1, c);
+      volumes(506, 128);
     },
 
     lista() {
@@ -244,7 +277,9 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
       if (limit > 0) rect(W - 10, HEAD + scroll / (limit + view) * view, 6, view * view / (limit + view), C.ink);
       rect(0, 0, W, HEAD, C.paper);
       header('Lista');
-      label('add', 610, 8, W - M - 610, 112, 'Adicionar', () => music.pick?.(), { size: 52, dark: true });
+      const sh = !!music.shuffle, c = button('shuffle', 300, 8, 390, 112, () => music.setShuffle?.(!music.shuffle), { dark: sh });
+      text('Aleatória', 324, 82, 50, c, { max: 220 }); toggle(562, 37, sh);
+      label('add', 704, 8, W - M - 704, 112, 'Adicionar', () => music.pick?.(), { size: 52, dark: true });
     },
 
     temas() {
@@ -267,9 +302,7 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
     ajustes() {
       header('Ajustes');
       text(BUILD, W - M - 4, 82, 40, C.mute, { align: 'right', weight: 700 });
-      text('Volume dos sons', M + 8, 178, 46, C.ink);
-      speaker(M + 12, 238, C.ink);
-      slider(124, 190, W - 124 - M - 8, 150, audio.volume ?? 1, (v) => audio.setVolume?.(v), 'svol');
+      volumes(132, 112);
       text('Qualidade da imagem', M + 8, 392, 46, C.ink);
       const q = store.get('quality', 'auto'), w = (W - 2 * M - 42) / 4;
       QUALITY.forEach(([id, name], i) => {
@@ -308,35 +341,76 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
 
     pause() {
       text('Pausa', M + 8, 92, 80, C.ink, { weight: 800 });
-      minute = now(); text(minute, W - M - 4, 84, 62, C.ink, { align: 'right' });
+      hearts(W - M - 326, 18, 88, 112, score.lives, C.alert, C.tile);
       const c = button('resume', M, 120, W - 2 * M, 300, () => act({ type: 'resume' }), { dark: true, sound: 'start' });
-      shape('M0 0L92 52L0 104Z', 180, 218, 1, c === C.ink ? C.ink : theme.accent);
-      text('Continuar', 316, 306, 112, c, { weight: 800, max: 640 });
+      shape('M0 0L92 52L0 104Z', 130, 218, 1, c === C.ink ? C.ink : theme.accent);
+      text('Continuar', 266, 276, 112, c, { weight: 800, max: 690 });
+      text(`${fmt(score.points)} pontos${score.mult > 1 ? `, combo x${score.mult}` : ''}`, 266, 352, 54, c, { max: 690 });
       const w = (W - 2 * M - 14) / 2;
       label('restart', M, 434, W - 2 * M, 150, 'Voltar ao helicóptero', () => act({ type: 'restart' }), { size: 60, sound: 'back' });
-      label('pm', M, 598, w, 150, 'Música', () => go('musica'), { size: 60 });
+      label('pm', M, 598, w, 150, 'Som e música', () => go('musica'), { size: 60 });
       label('pa', M + w + 14, 598, w, 150, 'Ajustes', () => go('ajustes'), { size: 60 });
     },
 
     finish() {
       const r = data || {}, record = r.record ?? (r.best == null || r.time <= r.best);
-      text(record ? 'Novo recorde' : 'Chegou', M + 8, 92, 72, C.ink, { weight: 800 });
-      minute = now(); text(minute, W - M - 4, 84, 62, C.ink, { align: 'right' });
-      rect(M, 120, W - 2 * M, 290, C.ink);
-      profile(M, 270, W - 2 * M, 140, theme.accent);
-      text(time(r.time), W - M - 34, 266, 170, C.light, { align: 'right', weight: 800, max: W - 120 });
-      const f = r.falls || 0, w = (W - 2 * M - 14) / 2;
-      text(f ? `${f} ${f === 1 ? 'queda' : 'quedas'}` : 'Sem quedas', M + 8, 480, 54, C.ink, { weight: 700 });
-      if (!record) text(`Melhor ${time(r.best)}`, W - M - 8, 480, 54, C.mute, { align: 'right' });
-      label('jump2', M, 520, w + 90, 228, 'Saltar de novo', start, { dark: true, size: 76, sound: 'start' });
-      label('homeb', M + w + 104, 520, w - 90, 228, 'Início', () => act({ type: 'restart' }), { size: 66, sound: 'back' });
+      result(r, r.recordPoints ? 'Novo recorde' : 'Chegou', false, [[time(r.time), record ? 'Melhor tempo' : 'Tempo']]);
+      const w = (W - 2 * M - 14) / 2;
+      label('jump2', M, 580, w + 90, 168, 'Saltar de novo', start, { dark: true, size: 72, sound: 'start' });
+      label('homeb', M + w + 104, 580, w - 90, 168, 'Início', () => act({ type: 'restart' }), { size: 62, sound: 'back' });
     },
 
+    // terceiro tombo: já dentro do helicóptero, com o resumo do que valeu
+    gameover() {
+      const r = data || {};
+      result(r, 'Fim de jogo', true, [[`${Math.round((r.reached || 0) * 100)}%`, 'Da descida']]);
+      const w = (W - 2 * M - 14) / 2;
+      label('again', M, 580, w + 90, 168, 'Tentar de novo', start, { dark: true, size: 72, sound: 'start' });
+      label('gmus', M + w + 104, 580, w - 90, 168, 'Música', () => go('musica'), { size: 62 });
+    },
+
+    // Lido de relance, com uns 90 px de largura na tela do celular: três faixas, cada uma com uma coisa só.
     ride() {
-      rect(0, 0, W, H, '#050607');
-      if (!drawLogo(g, W / 2 - 290, H / 2 - 66, 580, '#2b3033')) drawMark(g, W / 2 - 120, H / 2 - 92, 240, '#2b3033');
+      const m = score.message, L = score.lives;
+      rect(0, 0, W, H, C.night);
+      if (m?.kind === 'crash') { // tombo: a tela inteira vira o aviso
+        rect(0, 0, W, H, C.alert);
+        hearts(62, 40, 270, 315, L, C.light, '#7c0f18');
+        text(L > 0 ? '−1 vida' : 'Fim de jogo', W / 2, 560, 236, C.light, { align: 'center', weight: 800, max: W - 60, min: 0.5 });
+        text(L > 0 ? (L === 1 ? 'Resta 1 vida' : `Restam ${L} vidas`) : '3 tombos', W / 2, 716, 128, C.light, { align: 'center', weight: 700, max: W - 60, min: 0.5 });
+        return;
+      }
+      hearts(26, 26, 176, 194, L, L === 1 ? theme.accent2 : C.alert, C.off, m?.kind === 'lives' ? L : -1);
+      const k = score.mult, hot = k > 1;
+      rect(640, 16, 368, 200, hot ? theme.accent : C.off); text(`x${k}`, 824, 178, 184, hot ? C.ink : C.dim, { align: 'center', weight: 800, max: 340 });
+
+      const hit = m?.kind === 'jump' || m?.kind === 'done', flood = hit && (m.kind === 'done' || m.hot);
+      if (flood) rect(0, 236, W, H - 236, m.kind === 'done' ? theme.accent2 : theme.accent);
+      const ink = flood ? C.ink : C.light;
+      if (m?.kind === 'lives') { strip(L === 1 ? 'Última vida' : `${L} vidas`, 'De volta ao topo', C.alert); return; }
+      if (m?.kind === 'wrong') { strip('Rota errada', 'Combo perdido', C.alert); return; }
+      text(hit ? m.big : fmt(score.points), W / 2, 494, 262, ink, { align: 'center', weight: 800, max: W - 50, min: 0.4 });
+      if (hit) { text(m.small, W / 2, 704, 170, ink, { align: 'center', weight: 700, max: W - 50, min: 0.5 }); return; }
+      if (m?.kind === 'finish') { text('Chegou', W / 2, 706, 180, theme.accent2, { align: 'center', weight: 800 }); return; }
+      if (score.challenge) { rect(0, 560, W, 208, theme.accent2); text(score.challenge.text, W / 2, 722, 172, C.ink, { align: 'center', weight: 800, max: W - 50, min: 0.5 }); return; }
+      const n = 3, w = (W - 2 * 26 - 2 * 24) / n; // elos do combo até o próximo multiplicador
+      for (let i = 0; i < n; i++) rect(26 + i * (w + 24), 610, w, 108, i < score.pips ? theme.accent : C.off);
     },
   };
+  function strip(a, b, color) {
+    rect(0, 236, W, H - 236, color);
+    text(a, W / 2, 500, 226, C.light, { align: 'center', weight: 800, max: W - 50, min: 0.5 }); text(b, W / 2, 694, 134, C.light, { align: 'center', weight: 700, max: W - 50, min: 0.5 });
+  }
+  // resumo comum à chegada e ao fim de jogo
+  function result(r, title, over, first) {
+    text(title, M + 8, 92, 76, over ? C.warn : C.ink, { weight: 800, max: 600 });
+    hearts(W - M - 326, 18, 88, 112, over ? 0 : r.lives ?? 0, C.alert, C.tile);
+    rect(M, 120, W - 2 * M, 290, C.ink); profile(M, 290, W - 2 * M, 120, over ? C.off : theme.accent);
+    text(fmt(r.points || 0), W - M - 34, 268, 176, C.light, { align: 'right', weight: 800, max: W - 120, min: 0.5 });
+    text(r.recordPoints ? 'pontos, seu recorde' : `pontos. Recorde ${fmt(r.bestPoints || 0)}`, W - M - 34, 334, 50, C.light, { align: 'right', max: W - 120 });
+    const cells = [...first, [`${Math.round(r.topJump || 0)} m`, 'Maior salto'], [`x${r.topMult || 1}`, 'Maior combo'], [`${r.done || 0}/${r.total || 0}`, 'Desafios']], w = (W - 2 * M - 42) / 4;
+    cells.forEach(([v, n], i) => { const x = M + i * (w + 14); rect(x, 424, w, 142, C.tile); text(v, x + w / 2, 498, 64, C.ink, { align: 'center', weight: 800, max: w - 20, min: 0.6 }); text(n, x + w / 2, 546, 36, C.mute, { align: 'center', max: w - 16 }); });
+  }
 
   function toggle(x, y, v) {
     rect(x, y, 108, 54, v ? theme.accent : C.dim); rect(v ? x + 58 : x + 6, y + 6, 44, 42, v ? C.ink : C.light);
@@ -403,7 +477,7 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
   const now = () => new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   const screen = () => stack[stack.length - 1] || root;
   const current = () => { const c = music.current; return c == null ? null : typeof c === 'object' ? c : (music.tracks || []).find((t) => t.id === c); };
-  function go(name) { stack.push(name); asking = null; }
+  function go(name) { if (name === 'desafios') scroll = 0; stack.push(name); asking = null; }
   function back() { stack.pop(); asking = null; if (!stack.length && root === 'home') data = null; }
   function act(a) { stack = []; data = null; onAction(a); }
   const start = () => { store.set('howto', true); act({ type: 'start', id: level?.id || 'burj' }); };
@@ -441,8 +515,12 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
     setTheme(t) { theme = t; dirty = true; },
     setScreen(name, d = null) {
       if (!screens[name]) return;
-      root = name; stack = []; data = d; press = null; asking = null; draw();
+      root = name; stack = []; data = d; press = null; asking = null; grabbed = null; scrub = null; draw();
     },
+    /** dedo encostou no painel: segura o controle deslizante até soltar, mesmo que o dedo saia da faixa */
+    grab(u, v) { if (dirty) draw(); const h = find(u * W, v * H, (k) => k.slide); grabbed = h ? { slide: h.slide, drop: h.drop } : null; },
+    release() { const q = grabbed; grabbed = null; q?.drop?.(); },
+    get dragging() { return !!grabbed; },
     tap(u, v) {
       if (dirty) draw();
       const h = find(u * W, v * H, (k) => k.fn);
@@ -453,9 +531,10 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
       draw();
     },
     drag(u, v, dx, dy) {
+      if (grabbed) { grabbed.slide(u * W); return; }
       if (dirty) draw();
       const h = find(u * W, v * H, (k) => k.slide || k.list), t = performance.now();
-      if (h?.slide) { if (Math.abs(dx) >= Math.abs(dy)) h.slide(u * W); }
+      if (h?.slide) { if (Math.abs(dx) >= Math.abs(dy)) { h.slide(u * W); h.drop?.(); } }
       else if (h?.list && t - lastDrag < 150) { scroll -= (v - lastV) * H; dirty = true; }
       lastV = v; lastDrag = t;
     },
@@ -469,9 +548,13 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
       if (problem && clock > problem.until) { problem = null; dirty = true; }
       if (s === 'musica' && music.playing && Math.floor(clock) !== Math.floor(clock - dt)) dirty = true;
       if (asking != null && clock > askUntil) { asking = null; dirty = true; }
-      if (s === 'ride') { if (dirty) draw(); return; }
+      if (s === 'ride') { // só redesenha quando algo mudou; o coração perdido pisca devagar
+        const b = score.message?.kind === 'lives' && Math.floor(clock * 4) % 2 === 0; if (b !== blink) { blink = b; dirty = true; }
+        if (score.version !== seen) { seen = score.version; dirty = true; }
+        if (dirty) draw(); return;
+      }
       if (s === 'como' && Math.floor(clock * 24) !== Math.floor((clock - dt) * 24)) dirty = true;
-      if ((s === 'home' || s === 'pause' || s === 'finish') && Math.floor(clock) !== Math.floor(clock - dt) && now() !== minute) dirty = true;
+      if (s === 'home' && Math.floor(clock) !== Math.floor(clock - dt) && now() !== minute) dirty = true;
       if (!!music.playing !== playingWas) { playingWas = !!music.playing; dirty = true; }
       if (dirty) draw();
     },

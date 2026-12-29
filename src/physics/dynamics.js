@@ -17,7 +17,9 @@ export const TUNE = {
   shortForgive: 0.45,    // chegou até isto abaixo da borda: sobe com um tranco
   softLand: 6, hardLand: 12, crashLand: 16.5, // m/s perpendiculares ao chão
   follow: 0.42, straighten: 1.2, attract: 0.075, // ajudas de direção: parte da curva feita sozinha, volta ao rumo, volta à linha
-  halfBody: 0.34,
+  halfBody: 0.34, halfBar: 0.39, // meia-largura do corpo (folga que a ajuda procura) e do guidão (o que de fato encosta)
+  bodyLo: 0.3, bodyHi: 1.45,      // faixa de altura da bike e do piloto que bate em grade, rede e parede (m acima das rodas)
+  wallHard: 3.2,         // velocidade lateral contra a barreira que derruba (m/s); abaixo disto é raspão
   trickMinAir: 0.7,      // voo previsto mais curto que isto ignora manobras (s)
   trickCrash: 0.6,       // pose mais aberta que isto no pouso derruba
   hop: 3.35,             // impulso vertical do pulo no plano (m/s): ~0,57 m de altura
@@ -133,6 +135,7 @@ export function flight(ground, gi, v, { pop = 0, path = null, dt = 1 / 480 } = {
 // Janela de velocidade do salto na borda.
 export function jumpWindow(ground, gi) {
   const next = ground.sec[gi + 1], gap = ground.sec[gi];
+  if (gap.dead) return { vMin: Infinity, vIdeal: Infinity, vMax: 0, dead: true }; // vão sem pouso (caminho errado)
   const bis = (lo, hi, f) => { for (let i = 0; i < 26; i++) { const m = (lo + hi) / 2; if (f(m)) hi = m; else lo = m; } return hi; };
   const vMin = bis(0.3, 45, (v) => { const f = flight(ground, gi, v, { dt: 1 / 240 }); return !f.short || f.over; });
   if (!next || vMin > 44) return { vMin: Infinity, vIdeal: Infinity, vMax: 0 };
@@ -145,7 +148,7 @@ export function jumpWindow(ground, gi) {
   return { vMin, vIdeal, vMax: Math.max(vMax, vMin) };
 }
 
-const lipCap = (w) => Math.min(TUNE.vMaxAll, w.target * 1.03, Math.max(w.target, w.vMax));
+const lipCap = (w) => w.dead ? TUNE.vMaxAll : Math.min(TUNE.vMaxAll, w.target * 1.03, Math.max(w.target, w.vMax));
 
 // Perfis ao longo da pista: cap(s) = teto que o "piloto automático" de freio respeita;
 // req(s) = velocidade mínima para ainda chegar ao próximo salto só pedalando; jumps = janelas.
@@ -153,7 +156,7 @@ export function speedProfile(track, ground = new Ground(track)) {
   const ds = 0.25, N = Math.ceil(track.length / ds) + 1, S = ground.sec;
   const cap = new Float32Array(N), req = new Float32Array(N), jumps = new Map();
   for (let i = 0; i < S.length; i++) if (S[i].type === 'gap') {
-    const w = jumpWindow(ground, i);
+    const w = jumpWindow(ground, i); if (w.dead) { w.target = 0; jumps.set(i, w); continue; }
     const lo = w.vMin * 1.05, hi = Math.max(lo, w.vMax * 0.98);
     w.target = clamp(S[i].speed || w.vIdeal, lo, hi); jumps.set(i, w);
   }

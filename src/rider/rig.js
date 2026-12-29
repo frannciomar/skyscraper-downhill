@@ -198,7 +198,7 @@ export function createRig({ THREE, renderer, settings, track, world }) {
     let ex = 0, ey = 0, ez = 0, bar = 0; off.set(0, 0, 0);
     if (T === 'whip') { ey = 0.92 * D * S; ez = 0.62 * D * S; ex = 0.10 * S; bar = -0.66 * D * S; off.set(0.03 * D * S, 0.10 * S, -0.02 * S); tb = 0.10; tu = 0.06; }
     else if (T === 'tabletop') { ez = 0.86 * D * S; ey = 0.42 * D * S; ex = 0.10 * S; bar = -0.50 * D * S; off.set(0.04 * D * S, 0.10 * S, -0.13 * S); tb = 0.06; tu = 0.08; }
-    else if (T === 'superman') { ex = -0.20 * S; off.set(0, 0.07 * S, 0.12 * S); tb = 0.42; tu = 0.10; }
+    else if (T === 'superman') { ex = -0.20 * S; off.set(0, 0.07 * S, 0.17 * S); tb = 0.34; tu = 0.10; }
     else if (T === 'nohands') { ex = 0.24 * S; off.set(0, 0.03 * S, 0.05 * S); tb = 0.14; tu = 0.12; }
     else if (T === 'barspin') { ex = 0.10 * S; off.set(0, 0.02 * S, 0.02 * S); tb = 0.12; tu = 0.10; bar = -D * 6.28319 * trick.spin; }
     const drop = (compF - SAG) * TRAVEL, live = Math.sin(time * 1.7) * 0.0015 * (1 - smooth(0, 2, v));
@@ -250,9 +250,12 @@ export function createRig({ THREE, renderer, settings, track, world }) {
       if (eyeOk) {
         sh0.lerp(kp.set(eye.x + 0.20 * sd, eye.y - 0.17, eye.z + 0.12), Math.max(S, airK * 0.6));
         if (fall > 0) sh0.lerp(kp.copy(eye).addScaledVector(eR.setFromMatrixColumn(eyeM, 0), 0.21 * sd).addScaledVector(eU.setFromMatrixColumn(eyeM, 1), -0.24).addScaledVector(look, -0.10), fall);
+        // o ombro cede ao guidão: avança se o braço teria de esticar, recua se ele ficaria dobrado demais
+        const reach = kp.copy(h.W).applyQuaternion(q1).add(v1).sub(sh0).length(), give = reach > 0.565 ? Math.min(reach - 0.565, 0.16) : reach < 0.40 ? Math.max(reach - 0.40, -0.12) : 0; if (give) sh0.addScaledVector(kp.normalize(), give);
         const dep = kp.subVectors(sh0, eye).dot(look); if (dep > -0.01) sh0.addScaledVector(look, -0.01 - dep);
       }
-      kv.set(0.92 * sd, 0.42, 0.12); if (eyeOk && r > 0) kv.lerp(kp.copy(eU).multiplyScalar(-1).addScaledVector(eR, 0.55 * sd), r);
+      // cotovelo: baixo e um pouco para fora, no referencial do tronco; quanto mais dobrado o braço, mais ele abre para o lado (senão desce abaixo do punho). Em pé, na tela estreita, fica mais junto do corpo para o antebraço aparecer
+      const bend = 1 - smooth(0.36, 0.50, kp.copy(h.W).applyQuaternion(q1).add(v1).distanceTo(sh0)); kv.set(lerp(lerp(0.25, 0.60, cam ? smooth(0.7, 1.5, cam.aspect) : 1), 0.92, bend) * sd, lerp(-0.80, -0.50, bend), 0.10).applyMatrix4(rotOnly.extractRotation(body)); if (eyeOk && r > 0) kv.lerp(kp.copy(eU).multiplyScalar(-1).addScaledVector(eR, 0.55 * sd), r);
       wr0.copy(h.W).applyQuaternion(q1).add(v1); q2.copy(q1).invert();
       for (let k = 0; k < 2; k++) {
         w.copy(h.F).applyQuaternion(h.sw).multiplyScalar(h.len).applyQuaternion(q1).add(wr0); solve(L, w1.copy(sh0), w, kv, true);

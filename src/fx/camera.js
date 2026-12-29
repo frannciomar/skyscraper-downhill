@@ -179,7 +179,7 @@ export function createCameraRig({ camera, track, rig, bus }) {
       const A = clamp(ok(s.trick.amount), 0, 1), D = s.trick.dir < 0 ? -1 : 1;
       if (s.trick.name === 'whip') { tu = 0.06; tb = 0.10; tl = -0.14 * D; tp = -1; tr = -8 * D; }
       else if (s.trick.name === 'barspin') { tu = 0.10; tb = 0.12; tp = -2; }
-      else if (s.trick.name === 'superman') { tu = 0.10; tb = 0.42; tp = 3; }
+      else if (s.trick.name === 'superman') { tu = 0.10; tb = 0.34; tp = 3; }
       else if (s.trick.name === 'nohands') { tu = 0.12; tb = 0.14; tp = -3; }
       else if (s.trick.name === 'tabletop') { tu = 0.08; tb = 0.06; tl = -0.22 * D; tp = -2; tr = -13 * D; }
       tb *= A; tu *= A; tl *= A; tp *= A * RAD; tr *= A * RAD;

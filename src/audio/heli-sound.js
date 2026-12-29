@@ -22,7 +22,7 @@ export function createHeliSound({ ctx, bank, dest, shot }) {
         // baque: forte abaixo de ~20 m e quando a fonte vem na direção do ouvinte
         const slap = g * clamp(1.25 * Math.exp(-((d / 15) ** 2)) + clamp(closing / 26) * 0.55 * Math.exp(-d / 60) + 0.06, 0, 1.6);
         if (g > 0.003) { v.quiet = 0; if (!v.src && !start(v)) return; } else if (v.src && (v.quiet += dt) > 1) { v.src.forEach((s) => { s.stop(); s.disconnect(); }); v.src = null; }
-        const T = d / C; if (jump) { v.delay.delayTime.cancelScheduledValues(now); v.delay.delayTime.setValueAtTime(T, now); v.sum.gain.cancelScheduledValues(now); v.sum.gain.setValueAtTime(0, now); v.sum.gain.setTargetAtTime(1, now + 0.02, 0.12); } else v.delay.delayTime.setTargetAtTime(T, now, 0.035);
+        const T = Math.min(1.6, d / C); if (jump) { v.delay.delayTime.cancelScheduledValues(now); v.delay.delayTime.setValueAtTime(T, now); v.sum.gain.cancelScheduledValues(now); v.sum.gain.setValueAtTime(0, now); v.sum.gain.setTargetAtTime(1, now + 0.02, 0.12); } else v.delay.delayTime.setTargetAtTime(T, now, 0.035);
         v.out.gain.setTargetAtTime(g, now, tc); v.slap.gain.setTargetAtTime(slap, now, 0.03);
         v.lp.frequency.setTargetAtTime(clamp(15000 * Math.exp(-d / 75) * (front < 0 ? 1 + front * 0.45 : 1) * (1 - 0.88 * wall), 320, 15000), now, 0.06); v.pan?.pan.setTargetAtTime(clamp(right * (0.3 + 0.45 * clamp(d / 14)), -0.72, 0.72), now, 0.04);
         // passagem rente: a lufada do rotor chega junto com o ponto mais próximo

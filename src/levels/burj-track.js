@@ -5,7 +5,7 @@ import { G } from '../core/config.js';
 
 export const START_Y = 605;
 export const FLOOR = 4;              // pé-direito de piso a piso
-export const TRACK_ID = 'burj-3';    // muda quando o traçado muda: é a chave do recorde salvo
+export const TRACK_ID = 'burj-4';    // muda quando o traçado muda: é a chave do recorde salvo
 
 // Obstáculos: largura (atravessada à pista) x profundidade x altura. A mesma medida serve para a colisão e para o desenho.
 export const OBST = {
@@ -13,6 +13,8 @@ export const OBST = {
   gen: { w: 1.14, d: 2.05, h: 1.18 }, jersey: { w: 1.6, d: .42, h: .86 }, crate: { w: 1.02, d: .84, h: .64 }, column: { w: .72, d: .72, h: 3.7 }, post: { w: .2, d: .2, h: 3.7 },
   lumber: { w: 1.12, d: 1.5, h: .4 },           // dá para saltar
   log: { w: 0, d: .26, h: .24 },                // viga deitada de ponta a ponta: saltar (w = largura do trecho)
+  muro: { w: 0, d: .3, h: 3.4 },                // fim de linha: parede de bloco de lado a lado
+  tapume: { w: 0, d: .2, h: 2.5 },              // fim de linha: tapume de compensado
   swing: { w: 1.1, d: 1.1, h: 1.35, y: .32 },   // caçamba pendurada no guindaste, balançando
 };
 export const HOPPABLE = .5;          // até esta altura o pulo passa por cima
@@ -44,7 +46,7 @@ function flip({ v, len, rise, gap, margin, belly, v2, gap2, margin2, total, land
     { ...base, type: 'landing', length: land, drop: +(total + rise - d1 - d2).toFixed(3), width: o.landWidth, block: o.landBlock, tag: 'flip-volta' },
   ];
 }
-export const bare = (c) => c.type === 'gap' || c.tag === 'heli-flip';   // trechos sem nenhuma geometria do cenário
+export const bare = (c) => c.type === 'gap' || c.tag === 'heli-flip' || !!c.ghost;   // trechos sem nenhuma geometria do cenário
 const S = (length, o = {}) => ({ type: 'straight', length, ...o });
 const T = (angle, radius, o = {}) => ({ type: 'turn', angle, radius, ...o });
 const E = (o = {}) => ({ type: 'stairs', length: 12, drop: 4, surface: 'concrete', width: 3.4, ...o });
@@ -52,6 +54,13 @@ const D = (length, drop, o = {}) => ({ type: 'straight', length, drop, surface: 
 const R4 = (o) => jump({ v: 10, len: 3.5, rise: .4, gap: 7, total: 4, land: 9, width: 3.6, margin: .6, ...o });   // um andar pelo shaft
 const R8 = (o) => jump({ v: 11.5, len: 4.5, rise: .7, gap: 13, total: 8, land: 18, width: 3.8, ...o });           // dois andares
 const HOP = (o) => jump({ v: 9.5, len: 2.6, rise: .45, gap: 4.4, total: 0, land: 4.5, width: 3.4, margin: .3, ...o }); // vala no mesmo piso
+// Fins de linha dos caminhos errados: rampa para o nada, piso que acaba, poço aberto, parede.
+const NADA = [{ type: 'gap', length: 30, drop: 3, dead: 1, zone: 'sky' }, { type: 'straight', length: 6, ghost: 1, zone: 'sky' }];
+const ISCA = (len, rise = .7, o = {}) => [{ type: 'ramp', length: len, rise, surface: 'wood', width: 3.6, tag: 'isca', ...o }, ...NADA.map((c) => ({ ...c, width: o.width || 3.6 }))];
+const POCO = (pit, o = {}) => [{ type: 'gap', length: 5.5, drop: 0, dead: 1, pit, width: 3.8, ...o }, { type: 'straight', length: 6, ghost: 1, width: 3.8 }];
+const FIM = (length, kind, o = {}) => S(length, { width: 3.8, obs: [[length - 1.9, 0, kind]], ...o });
+// Bifurcação: a partir de `d` metros do trecho, sai o caminho errado `id`. join = quantos trechos adiante ele reencontra a pista.
+const F = (id, list, o = {}) => ({ fork: { id, list, ...o } });
 const on = (block, zone, list) => list.flat().map((c) => ({ ...c, block: c.block || block, zone: c.zone || zone }));
 
 // ---------------------------------------------------------------- etapas (cada uma é construída e descartada por inteiro)
@@ -70,7 +79,7 @@ export const STAGES = [
     ]),
     ...on('A', 'sky', [
       S(14, { width: 4.4, obs: [[7, 1, 'blocks', 8]] }),
-      T(90, 9, { width: 4 }),
+      T(90, 9, { width: 4, ...F('borda', () => [S(35.8, { width: 4 }), ISCA(5, .8)]) }),
       S(5, { width: 3.6, checkpoint: true }),
       E({ tag: 'boca', width: 3.2, lamp: 1 }),
     ]),
@@ -84,7 +93,7 @@ export const STAGES = [
       S(8, { width: 3.8 }),
       E({ walls: true, width: 3, tag: 'escada1', wm: 'wall', lamp: 1 }),
       S(8, { width: 3.8, surface: 'dirt' }),
-      T(90, 9, { width: 4, checkpoint: true }),
+      T(90, 9, { width: 4, checkpoint: true, ...F('poco', () => [S(9.5, { width: 3.8, dark: 1, doors: [[.93, 5, 2.4, 'block']] }), POCO(14)]) }),
       S(22, { walls: true, width: 2.7, tag: 'nucleo', wm: 'wall', lamp: 1 }),
       R4({ tag: 'shaft' }),
       S(8, { width: 3.8 }),
@@ -106,7 +115,7 @@ export const STAGES = [
     ]),
     ...on('C', 'inside', [
       S(9, { width: 4.2, checkpoint: true }),
-      T(90, 9, { width: 4, surface: 'dirt' }),
+      T(90, 9, { width: 4, surface: 'dirt', ...F('passarela-cortada', () => [S(17.4, { width: 3.6 }), S(9, { width: 2.4, surface: 'metal', deck: 1, zone: 'sky' }), NADA]) }),
       S(16, { walls: true, width: 2.7, tag: 'corredor2', lamp: 1 }),
       E({ walls: true, width: 3, tag: 'escada2', wm: 'wall' }),
       S(8, { width: 3.8 }),
@@ -118,7 +127,7 @@ export const STAGES = [
       S(24, { width: 4.4, surface: 'wood', tag: 'formas', vmax: 10, shore: 1, checkpoint: true, obs: [[7, 1, 'bags'], [18, -1.05, 'drums']] }),
       R4({ tag: 'laje', v: 10.5, gap: 7.5 }),
       S(8, { width: 3.8 }),
-      T(-90, 9, { width: 4 }),
+      T(-90, 9, { width: 4, ...F('beco', () => [FIM(14.6, 'muro', { doors: [[.68, 3, 5, 'wall']] })]) }),
       S(26, { width: 4.2, surface: 'dirt', tag: 'vidros', obs: [[9, 0, 'log']], doors: [[.75, 7, 5, 'wall']], spray: 1 }),
       jump({ v: 12.4, len: 5, rise: .9, gap: 14, total: 8, land: 16, width: 3.8, gapZone: 'sky', landZone: 'sky', landBlock: 'E1', tag: 'ritmo1' }),
     ]),
@@ -139,7 +148,7 @@ export const STAGES = [
     ]),
     ...on('E3', 'sky', [
       S(12, { width: 4.4, checkpoint: true, gate: 'logoDark', obs: [[9, -1, 'jersey']] }),
-      T(-38, 10, { width: 3.6 }), T(38, 10, { width: 3.6 }),
+      T(-38, 10, { width: 3.6, ...F('rampa-sul', () => [S(8, { width: 3.4 }), T(45, 9, { width: 3.4 }), S(9.6, { width: 3.4 }), ISCA(4.2, .6, { width: 3.4 })]) }), T(38, 10, { width: 3.6 }),
       S(6, { width: 3.4 }),
       E({ length: 24, drop: 8, width: 3, tag: 'boca2', lamp: 1 }),
     ]),
@@ -147,7 +156,7 @@ export const STAGES = [
       S(7, { width: 3.8, surface: 'carpet' }),
       S(24, { walls: true, width: 2.6, surface: 'carpet', tag: 'hotel', wm: 'block' }),
       S(6, { width: 4, surface: 'carpet', checkpoint: true }),
-      T(90, 9, { width: 4 }),
+      T(90, 9, { width: 4, ...F('janela-oeste', () => [S(11.2, { width: 3.8, surface: 'carpet' }), ISCA(4.1, .6)]) }),
       S(8, { width: 3.8 }),
     ]),
   ] },
@@ -168,7 +177,7 @@ export const STAGES = [
       S(12, { width: 3.8, checkpoint: true }),
       R8({ tag: 'fosso1' }),
       S(8, { width: 3.8 }),
-      T(90, 9, { width: 4 }),
+      T(90, 9, { width: 4, ...F('doca', () => [S(15.9, { width: 3.8 }), S(6, { width: 3.4, surface: 'wood', deck: 1, zone: 'sky' }), NADA]) }),
       S(6, { width: 3.8 }),
     ]),
   ] },
@@ -176,13 +185,13 @@ export const STAGES = [
   { name: 'norte', list: () => [
     ...on('N1', 'inside', [
       S(26, { width: 4.4, tag: 'maquinas', vmax: 9.5, checkpoint: true, obs: [[7, .95, 'gen'], [18, -.95, 'crate', 8]] }),
-      T(90, 8, { width: 3.8 }), S(6, { width: 3.6 }), T(90, 8, { width: 3.8 }),
+      T(90, 8, { width: 3.8, ...F('escuro-falso', () => [S(9, { width: 3.8 }), S(14, { walls: true, width: 2.7, wm: 'block', dark: 1 }), FIM(5, 'muro', { dark: 1 })], { aid: .42 }) }), S(6, { width: 3.6 }), T(90, 8, { width: 3.8 }),
       E({ walls: true, width: 3, tag: 'escada5', wm: 'wall' }),
       S(4, { width: 3.6 }),
       T(90, 8, { width: 3.8, surface: 'dirt' }), S(6, { width: 3.6, surface: 'dirt', shore: 1 }), T(90, 8, { width: 3.8, surface: 'dirt' }),
       S(6, { width: 3.6, checkpoint: true }),
       S(26, { walls: true, width: 2.6, tag: 'escuro', wm: 'wall', dark: 1, lamp: 1 }),
-      S(32, { width: 4.4, surface: 'carpet', tag: 'marmore', vmax: 12, obs: [[8, 0, 'column'], [21, 0, 'log']], doors: [[.9, 6, 5, 'wall']], spray: 1 }),
+      S(32, { width: 4.4, surface: 'carpet', tag: 'marmore', vmax: 12, obs: [[8, 0, 'column'], [21, 0, 'log']], doors: [[.9, 6, 5, 'wall']], spray: 1, ...F('janela-gemea', () => [T(45, 17, { width: 3.6 }), T(-45, 17, { width: 3.6 }), S(7.5, { width: 3.8 }), ISCA(5, .9, { width: 3.4 })]) }),
       jump({ v: 13, len: 5, rise: .9, gap: 16, total: 12, land: 20, width: 3.8, gapZone: 'sky', landZone: 'sky', landBlock: 'N2', tag: 'janela2', margin: 1, press: 1 }),
     ]),
     ...on('N2', 'sky', [
@@ -205,7 +214,7 @@ export const STAGES = [
     ]),
     ...on('V1', 'inside', [
       S(8, { width: 3.8, checkpoint: true }),
-      T(90, 9, { width: 4 }),
+      T(90, 9, { width: 4, ...F('corredor-falso', () => [S(9, { width: 3.8 }), S(18, { walls: true, width: 2.7, wm: 'block', dark: 1 }), S(9, { width: 3.8, obs: [[4.5, .9, 'crate', 10]] }), POCO(9)]) }),
       S(38, { width: 4.6, surface: 'dirt', tag: 'deposito', vmax: 10.5, shore: 1, obs: [[8, -1.05, 'bags', 6], [19.5, 1.05, 'blocks'], [31, -1.05, 'drums']] }),
       T(-90, 9, { width: 4 }),
       S(6, { width: 3.8, checkpoint: true }),
@@ -234,7 +243,7 @@ export const STAGES = [
       E({ tag: 'boca4', width: 3.2, lamp: 1 }),
     ]),
     ...on('L1', 'inside', [
-      S(40, { width: 4.8, tag: 'garagem', checkpoint: true, vmax: 10.5, obs: [[8, .9, 'column'], [19.5, -.9, 'column'], [31, .9, 'column']] }),
+      S(40, { width: 4.8, tag: 'garagem', checkpoint: true, vmax: 10.5, obs: [[8, .9, 'column'], [19.5, -.9, 'column'], [31, .9, 'column']], ...F('atalho-da-garagem', () => [T(-40, 12, { width: 3.4 }), T(40, 12, { width: 3.4 }), S(15.14, { width: 3.2, obs: [[7.5, 0, 'log']] }), T(40, 12, { width: 3.4 }), T(-40, 12, { width: 3.4 }), S(10, { width: 3.2, obs: [[3, .85, 'crate']] }), { type: 'ramp', length: 5, rise: .9, surface: 'wood', width: 2.6, tag: 'atalho' }, { type: 'gap', length: 16, drop: 'join', speed: 9.8, width: 2.6, zone: 'sky' }], { d: 24, join: 7 }) }),
       T(360, 10.5, { width: 3.4, drop: 8, walls: true, tag: 'caracol', surface: 'concrete' }),
       S(8, { width: 3.8, checkpoint: true }),
       S(22, { walls: true, width: 2.6, tag: 'corredor3', wm: 'wall', obs: [[14, 0, 'log']] }),
@@ -254,7 +263,7 @@ export const STAGES = [
       S(4, { width: 2.6, surface: 'metal', deck: 1 }),
       ...[1, 2, 3].flatMap((k) => [...jump({ v: 10.6, len: 3, rise: .5, gap: 6.5, total: 1, land: 6, width: 2.8, landWidth: 2.8, rampSurface: 'metal', landSurface: 'metal', zone: 'sky', margin: .5, tag: 'vigas' + k }), S(5, { width: 2.4, surface: 'metal', deck: 1 })]),
       S(12, { width: 3.4, surface: 'metal', deck: 1, checkpoint: true, walls: true }),
-      T(-40, 12, { width: 2.4, surface: 'metal', deck: 1 }), T(40, 12, { width: 2.4, surface: 'metal', deck: 1 }),
+      T(-40, 12, { width: 2.4, surface: 'metal', deck: 1, ...F('viga-solta', () => [S(7, { width: 2, surface: 'metal', deck: 1 }), jump({ v: 9.5, len: 2.6, rise: .45, gap: 4.4, total: 0, land: 4, width: 1.8, landWidth: 1.8, rampSurface: 'metal', landSurface: 'metal', zone: 'sky', margin: .3, tag: 'viga-solta' }), T(-40, 12, { width: 1.8, surface: 'metal', deck: 1 }), T(40, 12, { width: 1.8, surface: 'metal', deck: 1 })], { join: 3, aid: .6 }) }), T(40, 12, { width: 2.4, surface: 'metal', deck: 1 }),
       S(18, { width: 1.8, surface: 'metal', tag: 'fio2', vmax: 11, deck: 1, press: 1 }),
       S(10, { width: 3.4, surface: 'wood', deck: 1, checkpoint: true, walls: true }),
       D(44, 18, { tag: 'pranchaGigante', width: 3.4, press: 1 }),
@@ -282,13 +291,13 @@ export const STAGES = [
       R4({ tag: 'laje5', land: 10 }), S(8, { width: 3.8 }),
       T(90, 9, { width: 4, surface: 'carpet' }),
       S(26, { width: 4.4, surface: 'carpet', tag: 'salao2', vmax: 10, checkpoint: true, obs: [[7, 1, 'crate', 10], [18, -1, 'reel']], spray: 1 }),
-      T(-90, 9, { width: 4, surface: 'carpet' }),
+      T(-90, 9, { width: 4, surface: 'carpet', ...F('janela-leste', () => [S(11, { width: 3.8, surface: 'carpet' }), ISCA(4.2, .6)]) }),
       S(8, { width: 3.8 }),
       jump({ v: 13.5, len: 5.5, rise: 1.1, gap: 17, total: 20, land: 28, width: 3.6, gapZone: 'sky', landZone: 'sky', landBlock: 'X2', tag: 'janela4', margin: 1, press: 1 }),
     ]),
     ...on('X2', 'sky', [
       S(24, { width: 5.4, tag: 'cacamba', checkpoint: true, vmax: 12, obs: [[17, 0, 'swing', 0, { amp: 1.7, T: 4.6 }]] }),
-      T(-40, 10, { width: 3.6 }), T(40, 10, { width: 3.6 }),
+      T(-40, 10, { width: 3.6, ...F('rampa-gemea', () => [S(18.2, { width: 3.2 }), ISCA(6.4, 1.1, { width: 2.8 })]) }), T(40, 10, { width: 3.6 }),
       S(6, { width: 3.6 }),
       jump({ v: 14.5, len: 6, rise: 1.1, gap: 21, total: 24, land: 32, width: 3.6, landWidth: 5, zone: 'sky', landBlock: 'X3', tag: 'terraco', margin: 1.4, press: 1 }),
     ]),
@@ -305,7 +314,7 @@ export const STAGES = [
     ]),
     ...on('Y1', 'inside', [
       S(9, { width: 3.8, checkpoint: true }),
-      T(90, 8, { width: 3.8 }), S(8, { width: 3.6, shore: 1 }), T(-90, 8, { width: 3.8 }),
+      T(90, 8, { width: 3.8, ...F('galeria-falsa', () => [S(9, { width: 3.8 }), S(14, { walls: true, width: 2.6, wm: 'wall', dark: 1 }), FIM(5, 'tapume', { dark: 1 })]) }), S(8, { width: 3.6, shore: 1 }), T(-90, 8, { width: 3.8 }),
       S(24, { width: 4.2, surface: 'dirt', tag: 'galeria', vmax: 10.5, checkpoint: true, shore: 1, obs: [[6, 0, 'log'], [15, .95, 'gen']] }),
       T(-720, 10.5, { width: 3.2, drop: 16, walls: true, tag: 'caracol2' }),
       S(8, { width: 3.8, checkpoint: true }),
@@ -329,7 +338,7 @@ export const STAGES = [
     ]),
     ...on('Z1', 'inside', [
       S(42, { width: 4.6, tag: 'ultima', vmax: 10.5, surface: 'carpet', checkpoint: true, spray: 1, obs: [[8, -1.05, 'crate', 8], [19.5, 1.05, 'drums'], [31, -1.05, 'reel']] }),
-      T(-90, 9, { width: 4 }),
+      T(-90, 9, { width: 4, ...F('ultima-janela', () => [S(11.2, { width: 3.8, surface: 'carpet' }), ISCA(4.2, .7)]) }),
       S(12, { width: 3.8, checkpoint: true }),
     ]),
     ...on('Z1', 'sky', [
@@ -353,12 +362,10 @@ const FLAT = (c) => (c.type === 'straight' || c.type === 'turn') && !c.drop;
 // Tablado, passarela ou rampa: há vazio dos dois lados. O resto fica sobre uma laje e tem cerca.
 export const elevated = (c) => c.type === 'ramp' || c.type === 'landing' || !!c.drop && c.type !== 'stairs' || c.tag === 'plataforma' || !!c.deck || c.block === 'B';
 
-export function buildTrack() {
-  const list = sections();
-  const t = new Track(list, { startY: START_Y, startPos: [0, 0], startHeading: 0 });
-  t.id = TRACK_ID; t.obstacles = [];
+const dress = (t) => { // cercas e obstáculos de uma pista (a prova ou um caminho errado)
+  t.obstacles = [];
   for (const c of t.sections) {
-    if (FLAT(c) && !c.walls && !elevated(c)) c.fence = true;
+    if (FLAT(c) && !c.walls && !elevated(c) && !c.ghost || c.type === 'stairs' && !c.walls) c.fence = true;   // escada aberta também tem corrimão dos dois lados
     for (const [d, lat, kind, turn = 0, move = null] of c.obs || []) {
       const K = OBST[kind], w = K.w || c.width + .5, s = c.s0 + d; // folga para objetos girados alguns graus
       const a = Math.abs(turn) * Math.PI / 180, W = w * Math.cos(a) + K.d * Math.sin(a), Dp = K.d * Math.cos(a) + w * Math.sin(a);
@@ -366,9 +373,26 @@ export function buildTrack() {
     }
   }
   t.obstacles.sort((p, q) => p.s0 - q.s0);
+};
+export function buildTrack() {
+  const list = sections();
+  const t = new Track(list, { startY: START_Y, startPos: [0, 0], startHeading: 0 });
+  t.id = TRACK_ID; dress(t);
   t.stages = STAGES.map((q, k) => { const L = t.sections.filter((c) => c.stage === k); return { name: q.name, s0: L[0].s0, s1: L.at(-1).s1, y0: L[0].y0, y1: L.at(-1).y1 }; });
+  t.sections.forEach((c, i) => {
+    if (!c.fork) return; const { id, list: make, d = 0, join: nj = 0, aid } = c.fork, J = nj ? t.sections[i + nj] : null, L = make().flat(9).map((q) => ({ zone: c.zone, stage: c.stage, block: c.block, branch: id, ...q, ...(q.block ? {} : { block: c.block }) }));
+    if (J && L.at(-1).drop === 'join') { let y = c.y0; for (const q of L.slice(0, -1)) y += (q.rise || 0) - (q.drop || 0); L.at(-1).drop = y - J.y0; const { s0, s1, y1, obs, fork, ...land } = J; L.push({ ...land, y0: undefined, share: 1 }); }   // o último vão cai exatamente na recepção da pista
+    const b = t.addBranch({ id, at: c.s0 + d, join: !J ? null : L.at(-1).share ? J.s1 : J.s0, sections: L, stage: c.stage, section: i, straight: c.type === 'turn', aid }), e = b.track.nodes.at(-1); dress(b.track); b.track.id = id;
+    if (J) { const n = t.raw(b.join + 1e-6); if (Math.hypot(e.x - n.x, e.y - n.y, e.z - n.z) > .06 || Math.abs(Math.sin((e.heading - n.heading) / 2)) > .002) throw new Error(`${id} não fecha com a pista: ${[e.x - n.x, e.y - n.y, e.z - n.z].map((v) => v.toFixed(2))}`); }
+    // obstáculos da pista na boca do caminho errado valem para os dois (o desenho é um só)
+    const p = {}, n = {}; for (const o of t.obstacles) if (o.s1 > b.at && o.s0 < b.at + b.openM + 3) { t.point(o.s, o.lat, n); b.track.project(n.x, n.z, o.s - b.at, p); if (Math.abs(p.off) < .1 && Math.abs(p.lat) < b.track.raw(p.s).width / 2 + o.w / 2) b.track.obstacles.push({ ...o, s: p.s, s0: p.s - o.d / 2, s1: p.s + o.d / 2, lat: p.lat, shared: true }); }
+    if (J) for (const o of t.obstacles) if (o.s0 > b.join && o.s0 < b.join + 30) { const d = b.track.length - b.join; b.track.obstacles.push({ ...o, s: o.s + d, s0: o.s0 + d, s1: o.s1 + d, shared: true }); }   // depois da volta: só para quem olha adiante
+    b.track.obstacles.sort((u, v) => u.s0 - v.s0);
+  });
   return t;
 }
+// A prova e os caminhos errados, na mesma forma: { track, branch|null }
+export const routes = (track) => [{ track, branch: null }, ...track.branches.map((b) => ({ track: b.track, branch: b }))];
 // posição lateral de um obstáculo que se move (caçamba no cabo), função do relógio da prova
 export const obstLat = (o, time) => o.move ? o.lat + o.move.amp * Math.sin(6.28318 * time / o.move.T + o.move.ph) : o.lat;
 
@@ -427,7 +451,7 @@ export function jumps(track) {
     if (c.type !== 'gap') return;
     const r = track.sections[i - 1], l = track.sections[i + 1];
     const slope = r.type === 'ramp' ? (2 * (r.rise || 0) - (r.drop || 0)) / r.length : 0;
-    out.push({ i, tag: c.tag, s0: c.s0, s1: c.s1, y0: c.y0, y1: c.y1, v: c.speed, slope, land: l, landEnd: l.s1 });
+    out.push({ i, tag: c.tag, s0: c.s0, s1: c.s1, y0: c.y0, y1: c.y1, v: c.speed || 9, dead: !!c.dead, slope, land: l, landEnd: l.s1 });
   });
   return out;
 }
@@ -450,9 +474,11 @@ export function fly(track, j, v, cb) {
 
 // Tubo livre: para cada nó { x, z, lo, hi, r, s }. Nada sólido pode entrar em [lo, hi] a menos de r do nó.
 export const FLIP = { r: 8, below: 7, above: 9 };   // volume livre em volta da barriga (m)
+const NADA_ATE = 3.5;
 export const HEAD = 2.75;             // altura livre sobre o chão (capacete + folga)
-export function clearance(track) {
-  const tubes = track.nodes.map((n) => ({ x: n.x, z: n.z, s: n.s, type: n.type, heading: n.heading,
+export function clearance(track) { return [...tubesOf(track), ...track.branches.flatMap((b) => tubesOf(b.track).filter((q) => !b.track.sections[q.section].ghost))]; }
+function tubesOf(track) {
+  const tubes = track.nodes.map((n) => ({ section: n.section, x: n.x, z: n.z, s: n.s, type: n.type, heading: n.heading,
     lo: n.y + 0.03, hi: n.y + HEAD, r: n.width / 2 + 0.3, ground: n.type !== 'gap' }));
   // corpo e rotor do helicóptero invertido, com folga para o giro
   track.nodes.forEach((n, i) => { if (track.sections[n.section].tag === 'heli-flip') Object.assign(tubes[i], { lo: n.y - FLIP.below, hi: n.y + FLIP.above, r: FLIP.r }); });
@@ -461,8 +487,9 @@ export function clearance(track) {
     const first = at(j.s0);
     for (let k = first; k < tubes.length && tubes[k].type === 'gap'; k++) { tubes[k].lo = Infinity; tubes[k].hi = -Infinity; tubes[k].r += 0.5; }
     // do mais lento que ainda chega ao bem mais rápido que o projeto
-    for (const f of [0.86, 1, 1.15, 1.3]) {
+    for (const f of j.dead ? [.55, .8, 1, 1.25, 1.5] : [0.86, 1, 1.15, 1.3]) {
       fly(track, j, j.v * f, (s, y) => {
+        if (j.dead && y < j.y0 - NADA_ATE) return;   // daí para baixo já é queda
         const k0 = at(s);
         for (const k of [k0, Math.min(tubes.length - 1, k0 + 1)]) {
           const q = tubes[k];
@@ -472,6 +499,7 @@ export function clearance(track) {
       });
     }
   }
+  tubes.forEach((q) => { const c = track.sections[q.section]; if (c.pit) { q.lo = c.y0 - c.pit; q.hi = c.y0 + HEAD; } });   // poço aberto: atravessa as lajes de baixo
   return tubes;
 }
 export class TubeIndex {

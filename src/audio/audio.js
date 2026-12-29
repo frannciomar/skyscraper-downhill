@@ -73,7 +73,7 @@ export function createAudio({ bus, music, store, context = null }) {
     const c = ctx, G = (v = 1) => { const g = c.createGain(); g.gain.value = v; return g; }, F = (t, f, q = 0.7, db = 0) => { const b = c.createBiquadFilter(); b.type = t; b.frequency.value = f; b.Q.value = q; b.gain.value = db; return b; };
     const curve = (fn) => { const a = new Float32Array(2049); for (let i = 0; i < 2049; i++) a[i] = fn(i / 1024 - 1); const w = c.createWaveShaper(); w.curve = a; return w; };
     const comp = (th, ra, at, re, kn) => { const k = c.createDynamicsCompressor(); k.threshold.value = th; k.ratio.value = ra; k.attack.value = at; k.release.value = re; k.knee.value = kn; return k; };
-    N = { bus: G(), wind: G(), place: G(), press: G(), conv: c.createConvolver(), send: G(0), wet: G(0.55), dL: c.createDelay(0.1), dR: c.createDelay(0.1), echo: G(0), muffle: F('lowpass', 18000, 0.5), sfx: G(volume * volume), out: G(), ui: G() };
+    N = { bus: G(), wind: G(), place: G(), press: G(), conv: c.createConvolver(), send: G(0), wet: G(0.55), dL: c.createDelay(0.1), dR: c.createDelay(0.1), echo: G(0), muffle: F('lowpass', 18000, 0.5), sfx: G(volume * volume), out: G(), ui: G(volume) };
     // sala (convolução) + reflexo curto das paredes de cada lado
     const ir = roomIR(c.sampleRate), ib = c.createBuffer(2, ir[0].length, c.sampleRate); ir.forEach((x, i) => ib.copyToChannel(x, i)); N.conv.normalize = false; N.conv.buffer = ib;
     const mg = c.createChannelMerger(2), elp = F('lowpass', 3200), windHP = F('highpass', 30), windLP = F('lowpass', 9000, 0.4);
@@ -88,7 +88,7 @@ export function createAudio({ bus, music, store, context = null }) {
     pre.connect(hp).connect(camSat).connect(N.muffle).connect(agc).connect(pres).connect(top).connect(N.sfx).connect(N.out);
     const lim = comp(-5, 20, 0.001, 0.09, 2), clip = curve((x) => { const a = Math.abs(x); return a < 0.8 ? x : Math.sign(x) * (0.8 + 0.17 * Math.tanh((a - 0.8) / 0.17)); });
     N.ui.connect(N.out); N.out.connect(lim).connect(clip).connect(c.destination);
-    N.p = { send: new Param(N.send.gain, 0), echo: new Param(N.echo.gain, 0), dL: new Param(N.dL.delayTime, 0.012, 0.03), dR: new Param(N.dR.delayTime, 0.012, 0.03), muffle: new Param(N.muffle.frequency, 18000, 0.02), sfx: new Param(N.sfx.gain, volume * volume), place: new Param(N.place.gain, 1), windPan: N.windPan };
+    N.p = { send: new Param(N.send.gain, 0), echo: new Param(N.echo.gain, 0), dL: new Param(N.dL.delayTime, 0.012, 0.03), dR: new Param(N.dR.delayTime, 0.012, 0.03), muffle: new Param(N.muffle.frequency, 18000, 0.02), sfx: new Param(N.sfx.gain, volume * volume), ui: new Param(N.ui.gain, volume), place: new Param(N.place.gain, 1), windPan: N.windPan };
   }
 
   function unlock() {
@@ -131,10 +131,11 @@ export function createAudio({ bus, music, store, context = null }) {
     if (d.void) { shot('gasp', { g: 0.34 }); shot('grunt', { g: 0.3, delay: 0.3, rate: 1.12 }); shot('slap', { g: 0.2 }); } // caiu no vazio: só ar, susto e a bike solta
     else hitGround();
   });
-  on('respawn', () => {
+  const back = () => {
     if (crashSrc) { const { s, a } = crashSrc; a.gain.setTargetAtTime(0, ctx.currentTime, 0.02); try { s.stop(ctx.currentTime + 0.15); } catch {} crashSrc = null; }
     muffle = 0; shot('inHard', { g: 0.2 }); nextBreath = clock + 0.6; inhale = false; trickPeak = 0; gripOpen = false;
-  });
+  };
+  on('respawn', back); on('gameover', back);
   on('drop', () => { shot('exHard', { g: 0.2 }); shot('gear', { g: 0.25, delay: 0.25 }); nextBreath = clock + 0.7; inhale = true; effort = 0.6; });
   on('finish', () => { shot('applause', { g: 0.6, dest: N.place }); shot('exHard', { g: 0.25, delay: 0.8 }); effort = 1; });
   on('trick', (d) => {
@@ -241,7 +242,7 @@ export function createAudio({ bus, music, store, context = null }) {
     N.p.place.to(mode === 'paused' ? 0.4 : 1, 0.2);
 
     // música cede lugar ao vento e à pancada
-    const dT = Math.max(crash ? 0.9 : 0, air && num(st.airTime) > 0.12 ? 0.62 : 0, clamp(num(st.impact)) * 0.95, mode === 'drop' ? 0.5 : 0); duck += (dT - duck) * Math.min(1, dt * (dT > duck ? 18 : 2.2)); music?.duck?.(duck);
+    const dT = Math.max(crash ? 0.9 : 0, air && num(st.airTime) > 0.12 ? 0.62 : 0, clamp(num(st.impact)) * 0.95, mode === 'drop' ? 0.5 : 0); duck += (dT - duck) * Math.min(1, dt * (dT > duck ? 18 : 2.2)); music?.duck?.(duck * Math.min(1, volume * 1.2)); // ambiente baixo não empurra a música
     airPrev = air;
   }
 
@@ -251,6 +252,6 @@ export function createAudio({ bus, music, store, context = null }) {
     setHidden(b) { hidden = !!b; if (context) return; music?.setHidden?.(hidden); if (ctx) (hidden ? ctx.suspend() : ctx.resume()).catch(() => {}); },
     ui(name) { if (ctx) shot(name === 'start' ? 'uiStart' : name === 'back' ? 'uiBack' : 'uiTap', { g: 0.42, dest: N.ui, jitter: 0 }); },
     get volume() { return volume; },
-    setVolume(v) { volume = clamp(v); store.set('sfxVolume', volume); if (ctx) N.p.sfx.to(volume * volume, 0.02); },
+    setVolume(v) { volume = clamp(v); store.set('sfxVolume', volume); if (ctx) { N.p.sfx.to(volume * volume, 0.02); N.p.ui.to(volume, 0.02); } },
   };
 }

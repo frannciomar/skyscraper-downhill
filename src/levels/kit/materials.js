@@ -24,6 +24,8 @@ const SHINE = (gloss, metal) => `{ float nv = saturate( dot( geometryNormal, geo
       sp += directionalLights[ 0 ].color * gSun * pow( max( dot( geometryNormal, H ), 0. ), e ) * ( e + 8. ) * .04 * F * ${(gloss + metal).toFixed(2)};
       reflectedLight.indirectDiffuse += ${metal ? 'mix( vec3( 1. ), diffuseColor.rgb * 1.6, .6 ) * ' : ''}sp; }`;
 // Troca a luz indireta pela assada, limita ao sol (1ª luz direcional) e, fora do mapa de sombra, usa a visibilidade assada.
+// Pano visto pelas costas: só a cor média do tecido, sem o texto espelhado. A fita zebrada (linha própria da folha) continua listrada.
+TILE.sign = `vec4 sg = texture2D( map, vMapUv ); if ( ! gl_FrontFacing && ! ( vMapUv.x > .5 && vMapUv.y > .218 && vMapUv.y < .2501 ) ) sg = vec4( textureLod( map, vMapUv, 6. ).rgb * .8, sg.a ); diffuseColor *= sg;`;
 export function patch(m, U, { macro = 1, thin = 0, tile = '', sway = null, grain = 0, gloss = 0, metal = 0 } = {}) {
   m.onBeforeCompile = (s) => {
     s.uniforms.uMacro = U.uMacro; s.uniforms.uShR = U.uShR; if (tile === 'fac') s.uniforms.uConc = U.uConc;
@@ -70,7 +72,7 @@ export function makeMaterials(T, { small = false } = {}) {
   const uT = { value: 0 }; M.gente = S({ roughness: .82, side: THREE.DoubleSide }, { macro: .25, sway: uT }); M.gente.userData.uT = uT;
   M.net = L({ map: T.net, transparent: true, side: THREE.DoubleSide, depthWrite: false }, { macro: .5, thin: .55 });
   M.mesh = L({ map: T.mesh, transparent: true, side: THREE.DoubleSide, depthWrite: false }, { macro: .3, thin: .4 });
-  M.sign = L({ map: T.signs, alphaTest: .4, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }, { macro: .5, thin: .3 });
+  M.sign = L({ map: T.signs, alphaTest: .4, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }, { macro: .5, thin: .3, tile: 'sign' });
   M.glass = S({ transparent: true, opacity: .3, roughness: .12, side: THREE.DoubleSide, depthWrite: false }, { macro: .8, metal: 1 });
   M.glow = new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(5, 5, 5) });
   if (small) for (const m of Object.values(M)) m.normalMap = null;

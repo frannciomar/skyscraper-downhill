@@ -1,7 +1,7 @@
 // Fase 1 — Burj Khalifa em construção. Junta pista, etapas de geometria (carregadas e descartadas ao longo da descida),
 // corpos dos prédios, luz assada, céu, cidade e o helicóptero da largada.
 import * as THREE from 'three';
-import { buildTrack, planBlocks, planBodies, obstLat, OBST } from './burj-track.js';
+import { buildTrack, planBlocks, planBodies, obstLat, OBST, routes } from './burj-track.js';
 import { SUN_DIR, SUN_E, SKY } from './burj-geo.js';
 import { buildHeli, HELI } from './kit/heli.js';
 import { Builder, Frame } from './kit/builder.js';
@@ -10,7 +10,8 @@ import { setSigns } from './kit/sign.js';
 import { makeTextures, SIGN } from './kit/tex.js';
 import { makeMaterials, toMeshes, lift } from './kit/materials.js';
 import { makeSky, makeCity, makeRotor, HAZE } from './kit/scenery.js';
-import { bakePart, parsePart, dec, probeRange, PROBE } from './bake.js';
+import { bakePart, parsePart, dec, probeRange, branchProbeStart, branchProbes, PROBE } from './bake.js';
+import { attachSides } from '../track/track.js';
 
 const idle = () => new Promise((r) => setTimeout(r));
 const NOCAST = new Set(['glass', 'glow', 'paint', 'dirt', 'sign', 'carpet', 'mesh']), LATE = { net: 2, mesh: 2, glass: 2, dirt: 1 };
@@ -45,21 +46,22 @@ function boxesGeometry(list, solids) { // [{x0,z0,x1,z1,y0,y1,tint,top}] -> uv e
 async function buildWorld({ renderer, scene, track, settings, onProgress = () => {} }) {
   const low = settings?.quality === 'low' || settings?.quality === 'baixa', group = new THREE.Group(); group.name = 'burj';
   setSigns(SIGN); const load = stageLoader(), get = (f) => fetch(new URL(`./burj-bake/${f}`, import.meta.url)).then((r) => r.ok ? r : null).catch(() => null);
-  const first = load(0), heliFile = get('heli.bin').then((r) => r?.arrayBuffer()), info = get('info.json').then((r) => r?.json()).catch(() => null);
+  const first = load(0), heliFile = get('heli.bin').then((r) => r?.arrayBuffer()), sides = get('side.bin').then((r) => r?.arrayBuffer()), info = get('info.json').then((r) => r?.json()).catch(() => null);
   const T = await makeTextures({ aniso: Math.min(low ? 2 : 8, renderer.capabilities.getMaxAnisotropy()), small: low, onProgress: (p) => onProgress(p * .6) });
   const h = buildHeli(); let hb = parsePart(await heliFile, h);
   if (!hb) { console.warn('burj-bake/heli.bin não corresponde; assando no aparelho (rode node src/levels/tests/bake.mjs)'); const it = bakePart(h, [[0, h.vy0 + 4.1, h.vz0 + 9]], SKY, { rays: 9, bounces: 1 }); let r, t = performance.now(); while (!(r = it.next()).done) if (performance.now() - t > 40) { await idle(); t = performance.now(); } hb = parsePart(r.value.buffer, h); }
+  { const q = await sides; if (!q || !attachSides(track, q)) console.warn('burj-bake/side.bin não corresponde ao traçado; barreiras pela largura do trecho (rode node src/levels/tests/bake.mjs)'); }   // folga lateral medida no cenário: é onde redes, grades e paredes seguram a bike
   onProgress(.66); await idle();
   const M = makeMaterials(T, { small: low }), blocks = planBlocks(track), bodies = planBodies(blocks), solids = [...bodies, ...blocks.filter((q) => !q.open && !q.plaza).map((q) => ({ id: q.id, x0: q.rect[0], z0: q.rect[1], x1: q.rect[2], z1: q.rect[3], y0: q.base, y1: q.roof }))];
   const F0 = new Frame(), city = makeCity(T, { uMacro: { value: T.macro }, uShR: { value: 1 } }, { buildings: blocks.filter((q) => q.rect).map((q) => ({ id: q.id, f: F0, rect: q.rect, roof: q.roof, base: q.base })) }, SUN_DIR), sky = makeSky(T, SUN_DIR); group.add(sky, city);
   // o corpo da torre vem do traçado; da cidade aproveita só os materiais
   const kid = (n) => city.children.filter((q) => q.name === n), MB = kid('corpo')[0]?.material, MG = kid('pele')[0]?.material; for (const n of ['corpo', 'pele', 'asa']) for (const m of kid(n)) { city.remove(m); m.geometry.dispose(); }
   const add = (list, mat, name) => { const m = new THREE.Mesh(boxesGeometry(list, solids), mat); m.name = name; m.receiveShadow = true; m.matrixAutoUpdate = false; city.add(m); return m; };
-  const CRU = 36, bare = [], glass = []; bodies.forEach((q, i) => { const mid = Math.max(q.y0, q.y1 - (q.mass ? CRU + 14 * (i % 3) : CRU)), j = q.mass ? .07 : 0, b = { x0: q.x0 + j, z0: q.z0 + j, x1: q.x1 - j, z1: q.z1 - j }; bare.push({ ...b, y0: mid, y1: q.y1 - .02, tint: [[235, 232, 226], [214, 206, 194], [226, 216, 200]][i % 3], top: !!q.mass }); if (mid > q.y0 + 1) glass.push({ x0: b.x0 - .25, z0: b.z0 - .25, x1: b.x1 + .25, z1: b.z1 + .25, y0: q.y0, y1: mid, tint: [225, 232, 238] }); });
+  const CRU = 36, bare = [], glass = []; bodies.forEach((q, i) => { const mid = Math.max(q.y0, q.y1 - (q.mass ? CRU + 14 * (i % 3) : CRU)), j = q.mass ? .07 : 0, b = { x0: q.x0 + j, z0: q.z0 + j, x1: q.x1 - j, z1: q.z1 - j }; bare.push({ ...b, y0: mid, y1: q.y1 - (q.mass ? .02 : .3), tint: [[235, 232, 226], [214, 206, 194], [226, 216, 200]][i % 3], top: !!q.mass }); if (mid > q.y0 + 1) glass.push({ x0: b.x0 - .25, z0: b.z0 - .25, x1: b.x1 + .25, z1: b.z1 + .25, y0: q.y0, y1: mid, tint: [225, 232, 238] }); });
   add(bare, MB, 'corpo'); add(glass, MG, 'pele');
-  const stages = track.stages.map((st, k) => ({ k, meshes: null, probes: null, ready: false, want: false, busy: false, queue: null, swings: [], proxy: add(blocks.filter((q) => q.stage === k && !q.open && !q.plaza).map((q) => ({ x0: q.rect[0] + .1, z0: q.rect[1] + .1, x1: q.rect[2] - .1, z1: q.rect[3] - .1, y0: q.base, y1: q.roof - .02, tint: [235, 232, 226] })), MB, 'corpo') }));
+  const stages = track.stages.map((st, k) => ({ k, meshes: null, probes: null, ready: false, want: false, busy: false, queue: null, swings: [], proxy: add(blocks.filter((q) => q.stage === k && !q.open && !q.plaza).map((q) => ({ x0: q.rect[0] + .1, z0: q.rect[1] + .1, x1: q.rect[2] - .1, z1: q.rect[3] - .1, y0: q.base - .3, y1: q.roof - .02, tint: [235, 232, 226] })), MB, 'corpo') }));
   // contorno invisível do que ainda não foi carregado (tablados e guindastes), para quem precisa saber por onde dá para voar
-  { const L = []; for (let s = 0; s < track.length; s += 3) { const n = track.sample(s), w = n.width / 2 + 1; if (n.type !== 'gap') L.push({ x0: n.x - w, x1: n.x + w, z0: n.z - w, z1: n.z + w, y0: n.y - 1.6, y1: n.y + 1.2, tint: [0, 0, 0] }); } for (const [x, z, y0, y1, dir, jib] of (await info)?.cranes || []) { const a = dir * Math.PI / 180; L.push({ x0: x - 1, x1: x + 1, z0: z - 1, z1: z + 1, y0, y1: y1 + 9, tint: [0, 0, 0] }); for (let l = -15; l < jib; l += 3) { const X = x + Math.sin(a) * l, Z = z - Math.cos(a) * l; L.push({ x0: X - 1.5, x1: X + 1.5, z0: Z - 1.5, z1: Z + 1.5, y0: y1 - 1, y1: y1 + 3, tint: [0, 0, 0] }); } }
+  { const L = []; for (const { track: t } of routes(track)) for (let s = 0; s < t.length; s += 3) { const n = t.raw(s), w = n.width / 2 + 1; if (n.type !== 'gap' && !t.sections[n.section].ghost) L.push({ x0: n.x - w, x1: n.x + w, z0: n.z - w, z1: n.z + w, y0: n.y - 1.6, y1: n.y + 1.2, tint: [0, 0, 0] }); } for (const [x, z, y0, y1, dir, jib] of (await info)?.cranes || []) { const a = dir * Math.PI / 180; L.push({ x0: x - 1, x1: x + 1, z0: z - 1, z1: z + 1, y0, y1: y1 + 9, tint: [0, 0, 0] }); for (let l = -15; l < jib; l += 3) { const X = x + Math.sin(a) * l, Z = z - Math.cos(a) * l; L.push({ x0: X - 1.5, x1: X + 1.5, z0: Z - 1.5, z1: Z + 1.5, y0: y1 - 1, y1: y1 + 3, tint: [0, 0, 0] }); } }
     const m = new THREE.Mesh(boxesGeometry(L, []), new THREE.MeshBasicMaterial()); m.name = 'contorno'; m.visible = false; m.layers.set(HID); group.add(m); }
   onProgress(.72); await idle();
 
@@ -117,13 +119,14 @@ async function buildWorld({ renderer, scene, track, settings, onProgress = () =>
 
   // ---- sondas de luz ao longo da pista (cada etapa traz as suas)
   const hold = [1, 1, 1, .5, .6, .55, .5, 0]; const stageOf = (s) => { let k = 0; while (k < track.stages.length - 1 && s >= track.stages[k].s1) k++; return k; };
-  const probe = (s, o) => { const st = stages[stageOf(s)], P = st.probes; if (!P) { for (let c = 0; c < 8; c++) o[c] = hold[c]; return o; } const [a] = probeRange(track.stages[st.k]), nP = P.length / 8, f = Math.max(0, Math.min(nP - 1.001, s / PROBE - a)), i = f | 0, k = f - i; for (let c = 0; c < 8; c++) o[c] = c % 4 === 3 ? (P[i * 8 + c] * (1 - k) + P[i * 8 + 8 + c] * k) / 255 : dec(P[i * 8 + c]) * (1 - k) + dec(P[i * 8 + 8 + c]) * k; lift(o, 0); lift(o, 4); for (let c = 0; c < 8; c++) hold[c] = o[c]; return o; };
+  const probe = (s, o) => { const D = track.detour, st = stages[D ? D.branch.stage : stageOf(s)], P = st.probes; if (!P) { for (let c = 0; c < 8; c++) o[c] = hold[c]; return o; } const a0 = D ? branchProbeStart(track, D.branch) : 0, nP = D ? branchProbes(D.branch) : probeRange(track.stages[st.k])[1], f = a0 + Math.max(0, Math.min(nP - 1.001, D ? D.bs / PROBE : s / PROBE - probeRange(track.stages[st.k])[0])), i = f | 0, k = f - i; for (let c = 0; c < 8; c++) o[c] = c % 4 === 3 ? (P[i * 8 + c] * (1 - k) + P[i * 8 + 8 + c] * k) / 255 : dec(P[i * 8 + c]) * (1 - k) + dec(P[i * 8 + 8 + c]) * k; lift(o, 0); lift(o, 4); for (let c = 0; c < 8; c++) hold[c] = o[c]; return o; };
   const hp = Array.from(hb.probes, (v, c) => c % 4 === 3 ? v / 255 : dec(v)); lift(hp, 0); lift(hp, 4);
   const now = [...hp], tgt = [0, 0, 0, 0, 0, 0, 0, 0];
 
-  // ---- dentro/fora suavizado
-  const inside = new Float32Array(Math.ceil(track.length) + 2); { const raw = inside.map((_, s) => track.sample(s).zone === 'inside' ? 1 : 0); for (let s = 0; s < inside.length; s++) { let a = 0, n = 0; for (let k = -3; k <= 3; k++) { const v = raw[s + k]; if (v !== undefined) { a += v; n++; } } inside[s] = a / n; } }
-  const interiorAt = (s) => { s = Math.max(0, Math.min(inside.length - 2, s)); const i = s | 0; return inside[i] + (inside[i + 1] - inside[i]) * (s - i); };
+  // ---- dentro/fora suavizado; num desvio vale o caminho em que a bike está
+  const tmp = {};
+  const inside = new Float32Array(Math.ceil(track.length) + 2); { const raw = inside.map((_, s) => track.raw(s).zone === 'inside' ? 1 : 0); for (let s = 0; s < inside.length; s++) { let a = 0, n = 0; for (let k = -3; k <= 3; k++) { const v = raw[s + k]; if (v !== undefined) { a += v; n++; } } inside[s] = a / n; } }
+  const interiorAt = (s) => { const D = track.detour; if (D && Math.abs(s - D.s) < 60) { let v = 0; for (let k = -3; k <= 3; k++) v += track.sample(s + k, tmp).zone === 'inside' ? 1 : 0; return v / 7; } s = Math.max(0, Math.min(inside.length - 2, s)); const i = s | 0; return inside[i] + (inside[i + 1] - inside[i]) * (s - i); };
 
   const last = new THREE.Vector3(1e9, 0, 0), c0 = new THREE.Vector3(), fwd = new THREE.Vector3(), view = new THREE.Matrix4().lookAt(dir, new THREE.Vector3(), new THREE.Vector3(0, 1, 0)), inv = view.clone().invert();
   const roofs = Object.fromEntries(blocks.map((q) => [q.id, q.roof])), detailK = low ? .6 : 1;
@@ -132,7 +135,7 @@ async function buildWorld({ renderer, scene, track, settings, onProgress = () =>
   function update(dt, camera, state) {
     time += dt; const e = camera.matrixWorld.elements, cx = e[12], cy = e[13], cz = e[14], s = state.s || 0; fwd.set(-e[8], -e[9], -e[10]);
     city.userData.cars.t.value = time; rotor.userData.disc.rotation.y = time * 17.3; if (M.gente?.userData.uT) M.gente.userData.uT.value = time;
-    stream(inHeli(state) ? 0 : stageOf(s));
+    const D = inHeli(state) ? null : track.detour; stream(inHeli(state) ? 0 : D ? D.branch.stage : stageOf(s));
     for (const st of stages) if (st.ready) for (const q of st.swings) { q.mesh.rotation.set(0, -q.h, (obstLat(q.ob, state.time || 0)) / (q.top - q.y)); }
     // helicóptero: fica parado na largada e vai embora depois do salto
     const menu = inHeli(state), near = Math.abs(cy - HELI.pos.y - 1.5) < 3 && Math.hypot(cx - HELI.pos.x, cz - HELI.pos.z) < 8;
@@ -146,7 +149,7 @@ async function buildWorld({ renderer, scene, track, settings, onProgress = () =>
     if (menu || (state.mode === 'paused' && near)) for (let i = 0; i < 8; i++) tgt[i] = hp[i]; else probe(s, tgt); const k = 1 - Math.exp(-dt * 14); for (let i = 0; i < 8; i++) now[i] += (tgt[i] - now[i]) * k;
     hemi.color.setRGB(now[0], now[1], now[2]); hemi.groundColor.setRGB(now[4], now[5], now[6]); sunRig.intensity = sunI * now[3]; scene.environmentIntensity = Math.min(1, (now[0] + now[1] + now[2]) / 3 / 1.6) * .6;
     // descarte: detalhes por distância; dentro do prédio, só os pavimentos vizinhos
-    const ins = interiorAt(s) > .6, lv = Math.floor((cy - 1.2 + .35) / 4), blk = track.sections[track.sample(s).section]?.block;
+    const ins = interiorAt(s) > .6, lv = Math.floor((cy - 1.2 + .35) / 4), blk = D ? D.branch.track.sections[D.branch.track.raw(D.bs, tmp).section].block : track.sections[track.raw(s, tmp).section]?.block;
     for (const m of list) { const u = m.userData, sp = m.geometry.boundingSphere, d = Math.hypot(sp.center.x - cx, sp.center.y - cy, sp.center.z - cz) - sp.radius; let v = true;
       if (u.detail && u.group !== 'crane') v = d < (u.mat === 'sign' ? 190 : ins ? 46 : 105) * detailK; if (v && ins && u.group === blk && u.level !== null) { const q = Math.abs(u.level - lv); v = u.detail ? q <= 1 : q <= 2; }
       if (v && !ins && u.level !== null && cy > roofs[u.group] + 1) { const under = Math.round(roofs[u.group] / 4) - u.level, same = u.group === blk; // de cima da laje não se vê o andar de baixo, só o vão perto

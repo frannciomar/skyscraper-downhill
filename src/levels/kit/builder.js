@@ -23,7 +23,7 @@ const SPARSE = new Set(['sign', 'paint', 'glow', 'net', 'mesh', 'glass', 'carpet
 export class Builder {
   constructor({ tubes, bounds, cell = 28, seed = 1, vox = VOX }) {
     this.tubes = tubes; this.cell = cell; this.chunks = new Map(); this.f = new Frame(); this.r = rng(seed);
-    this.group = 'x'; this.detail = false; this.tint = [255, 255, 255]; this.lights = []; this.V = vox; this.split = new Set(); this.shell = false; this.obst = 0; this.solids = null;
+    this.group = 'x'; this.detail = false; this.tint = [255, 255, 255]; this.lights = []; this.V = vox; this.split = new Set(); this.shell = false; this.obst = 0; this.solids = null; this.things = new Map(); this.mute = this.pass = false;
     const [x0, y0, z0, x1, y1, z1] = bounds;
     this.vx0 = x0; this.vy0 = y0; this.vz0 = z0;
     this.nx = Math.ceil((x1 - x0) / vox); this.ny = Math.ceil((y1 - y0) / vox); this.nz = Math.ceil((z1 - z0) / vox);
@@ -49,6 +49,24 @@ export class Builder {
     }
   }
   supported(a, b, y) { const x = this.f.x(a, b), z = this.f.z(a, b); return this.occ(x, y - 0.2, z) && !this.occ(x, y + 0.3, z) && !this.occ(x, y + 0.8, z); }
+  // ---- peças já desenhadas: quem chega depois pergunta se cabe, em vez de atravessar o que já está lá.
+  // Pano, tubo e caixa entram pela medida real; lajes, pisos e tablados ficam de fora (são o chão de todo mundo).
+  thing(q) { if (this.mute) return; q.pass = this.pass; const e = q.r === undefined ? [q.x, q.z, Math.abs(q.c) * q.hu + Math.abs(q.s) * q.hv, Math.abs(q.s) * q.hu + Math.abs(q.c) * q.hv] : [(q.p[0] + q.q[0]) / 2, (q.p[2] + q.q[2]) / 2, Math.abs(q.p[0] - q.q[0]) / 2 + q.r, Math.abs(q.p[2] - q.q[2]) / 2 + q.r]; for (let i = Math.floor((e[0] - e[2]) / 3); i <= (e[0] + e[2]) / 3; i++) for (let k = Math.floor((e[1] - e[3]) / 3); k <= (e[1] + e[3]) / 3; k++) { const h = i * 100003 + k, L = this.things.get(h); L ? L.push(q) : this.things.set(h, [q]); } }
+  // a caixa (no referencial atual) está vazia? through: paredes divisórias não contam (tubo de forro passa por elas)
+  room(a0, y0, b0, a1, y1, b1, through = false) {
+    const f = this.f, ca = (a0 + a1) / 2, cb = (b0 + b1) / 2, x = f.x(ca, cb), z = f.z(ca, cb), hu = (a1 - a0) / 2, hv = (b1 - b0) / 2, ex = Math.abs(f.c) * hu + Math.abs(f.s) * hv, ez = Math.abs(f.s) * hu + Math.abs(f.c) * hv;
+    for (let i = Math.floor((x - ex) / 3); i <= (x + ex) / 3; i++) for (let k = Math.floor((z - ez) / 3); k <= (z + ez) / 3; k++) for (const q of this.things.get(i * 100003 + k) || []) {
+      if (through && q.pass) continue;
+      if (q.r === undefined) { if (q.y1 <= y0 || q.y0 >= y1) continue; const dx = q.x - x, dz = q.z - z, c = Math.abs(f.c * q.c + f.s * q.s), s = Math.abs(f.c * q.s - f.s * q.c); if (Math.abs(dx * f.c + dz * f.s) < hu + q.hu * c + q.hv * s && Math.abs(-dx * f.s + dz * f.c) < hv + q.hu * s + q.hv * c && Math.abs(dx * q.c + dz * q.s) < q.hu + hu * c + hv * s && Math.abs(-dx * q.s + dz * q.c) < q.hv + hu * s + hv * c) return false; continue; }
+      let t0 = 0, t1 = 1; const P = q.p, Q = q.q, A = [f.a(P[0], P[2]) - ca, P[1] - (y0 + y1) / 2, f.b(P[0], P[2]) - cb], D = [f.a(Q[0], Q[2]) - ca - A[0], Q[1] - P[1], f.b(Q[0], Q[2]) - cb - A[2]], H = [hu + q.r, (y1 - y0) / 2 + q.r, hv + q.r]; for (let e = 0; e < 3 && t0 <= t1; e++) { if (Math.abs(D[e]) < 1e-9) { if (Math.abs(A[e]) > H[e]) t0 = 2; continue; } const u = (-H[e] - A[e]) / D[e], v = (H[e] - A[e]) / D[e]; t0 = Math.max(t0, Math.min(u, v)); t1 = Math.min(t1, Math.max(u, v)); } if (t0 <= t1) return false;
+    }
+    return true;
+  }
+  // o ponto (a, y, b) está dentro de alguma caixa desenhada?
+  // reserva um espaço vazio (frente de uma faixa) para que nada seja posto ali depois
+  keep(a0, y0, b0, a1, y1, b1) { const f = this.f, a = (a0 + a1) / 2, c = (b0 + b1) / 2; this.thing({ x: f.x(a, c), z: f.z(a, c), c: f.c, s: f.s, hu: (a1 - a0) / 2, hv: (b1 - b0) / 2, y0, y1 }); }
+  inside(a, y, b) { return !this.room(a - .01, y - .01, b - .01, a + .01, y + .01, b + .01); }
+  roomLine(p, q, r = .02, through = false) { const f = this.f; this.f = new Frame(); const n = Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) / .2); let ok = true; for (let i = 0; i <= n && ok; i++) { const t = i / n, v = p.map((x, e) => x + (q[e] - x) * t); ok = this.room(v[0] - r, v[1] - r, v[2] - r, v[0] + r, v[1] + r, v[2] + r, through); } this.f = f; return ok; }
   // ---- pista
   hits(a0, y0, b0, a1, y1, b1, extra = 0) {
     if (!this.tubes) return [];
@@ -94,12 +112,13 @@ export class Builder {
     if (faces.includes('r')) this.quad(mat, P(a1, y0, b0), W, Y, [f.c, 0, f.s], side(-b, -B), opt);
     if (faces.includes('f')) this.quad(mat, P(a0, y0, b0), U, Y, [f.s, 0, -f.c], side(-a, -A), opt);
     if (faces.includes('k')) this.quad(mat, P(a0, y0, b1), U, Y, [-f.s, 0, f.c], side(a, A), opt);
+    if (mat !== 'paint') this.thing({ x: f.x((a0 + a1) / 2, (b0 + b1) / 2), z: f.z((a0 + a1) / 2, (b0 + b1) / 2), c: f.c, s: f.s, hu: Math.abs(da) / 2, hv: Math.abs(db) / 2, y0, y1 });
     if (o.solid ?? !o.small) this.fill(a0, y0, b0, a1, y1, b1);
   }
   // prisma entre dois pontos (a,y,b); r = raio com k lados, ou rect = [largura, altura]
   beam(mat, p, q, r, { k = 5, tint = this.tint, rect = null, caps = false, probe, scale } = {}) {
     const f = this.f, S = scale || SCALE[mat] || 2, w = (v) => [f.x(v[0], v[2]), v[1], f.z(v[0], v[2])], A = w(p), B = w(q);
-    let d = [B[0] - A[0], B[1] - A[1], B[2] - A[2]]; const L = Math.hypot(...d); if (L < 1e-5) return; d = d.map((x) => x / L);
+    let d = [B[0] - A[0], B[1] - A[1], B[2] - A[2]]; const L = Math.hypot(...d); if (L < 1e-5) return; this.thing({ p: A, q: B, r: rect ? Math.min(...rect) / 2 : r }); d = d.map((x) => x / L);
     let u = Math.abs(d[1]) > 0.95 ? [f.c, 0, f.s] : [0, 1, 0], s = cross(d, u); const ls = Math.hypot(...s); s = s.map((x) => x / ls); u = cross(s, d);
     const mid = probe ? w(probe) : [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2], c = this.chunk(mat, ...mid), ring = [];
     if (rect) { const [W, H] = rect, C = [[W / 2, H / 2], [-W / 2, H / 2], [-W / 2, -H / 2], [W / 2, -H / 2]], M = [[0, 1], [-1, 0], [0, -1], [1, 0]]; for (let i = 0; i < 4; i++) ring.push([C[i], C[(i + 1) % 4], M[i], M[i]]); }
@@ -112,12 +131,12 @@ export class Builder {
         for (let i = 0; i < 3; i++) c.n.push(s[i] * nm[0] + u[i] * nm[1]);
         c.uv.push(t / S, (vv + vo) / S); c.col.push(...tint); c.probe.push(...mid);
       }
-      c.idx.push(base, base + 1, base + 3, base, base + 3, base + 2); c.count += 4; vv += wd;
+      c.idx.push(base, base + 3, base + 1, base, base + 2, base + 3); c.count += 4; vv += wd; // face para fora
     }
     if (caps) for (const [e, sg] of [[A, -1], [B, 1]]) {
       const base = c.count, n = d.map((x) => x * sg);
       ring.forEach(([a]) => { for (let i = 0; i < 3; i++) c.p.push(e[i] + s[i] * a[0] + u[i] * a[1]); c.n.push(...n); c.uv.push(a[0] / S, a[1] / S); c.col.push(...tint); c.probe.push(...mid); });
-      for (let i = 1; i < ring.length - 1; i++) sg < 0 ? c.idx.push(base, base + i + 1, base + i) : c.idx.push(base, base + i, base + i + 1);
+      for (let i = 1; i < ring.length - 1; i++) sg < 0 ? c.idx.push(base, base + i, base + i + 1) : c.idx.push(base, base + i + 1, base + i);
       c.count += ring.length;
     }
   }
@@ -136,7 +155,7 @@ export class Builder {
   }
   // elipsoide de baixa contagem (capacetes, sacos, corpos)
   blob(mat, p, rx, ry, rz, { tint = this.tint, seg = 7, rows = 5, probe, yaw = 0, half = false } = {}) {
-    const f = this.f, m = probe || p, mid = [f.x(m[0], m[2]), m[1], f.z(m[0], m[2])], c = this.chunk(mat, ...mid), base = c.count, cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const f = this.f, m = probe || p, mid = [f.x(m[0], m[2]), m[1], f.z(m[0], m[2])], c = this.chunk(mat, ...mid), base = c.count, cy = Math.cos(yaw), sy = Math.sin(yaw); this.thing({ x: f.x(p[0], p[2]), z: f.z(p[0], p[2]), c: f.c, s: f.s, hu: rx * .8, hv: rz * .8, y0: p[1] - (half ? 0 : ry), y1: p[1] + ry });
     for (let j = 0; j <= rows; j++) for (let i = 0; i <= seg; i++) {
       const th = (j / rows) * Math.PI * (half ? 0.55 : 1), ph = i / seg * 6.28318, n = [Math.sin(th) * Math.cos(ph), Math.cos(th), Math.sin(th) * Math.sin(ph)];
       const la = n[0] * rx, lb = n[2] * rz, a = p[0] + la * cy - lb * sy, b = p[2] + la * sy + lb * cy;
@@ -151,6 +170,7 @@ export class Builder {
   panel(mat, p, u, v, uv, { tint = this.tint, nu = 1, nv = 1, sag = null, probe } = {}) {
     const f = this.f, W = (q) => [f.x(q[0], q[2]), q[1], f.z(q[0], q[2])], cr = cross(u, v), l = Math.hypot(...cr) || 1, n = cr.map((x) => x / l);
     const N = [n[0] * f.c - n[2] * f.s, n[1], n[0] * f.s + n[2] * f.c], m = W(probe || [p[0] + (u[0] + v[0]) / 2 + n[0] * .3, p[1] + (u[1] + v[1]) / 2 + n[1] * .3, p[2] + (u[2] + v[2]) / 2 + n[2] * .3]);
+    if (Math.abs(n[1]) < .5 && mat !== 'paint') { const A = W(p), D = [W([p[0] + u[0], p[1] + u[1], p[2] + u[2]]), W([p[0] + v[0], p[1] + v[1], p[2] + v[2]])], E = Math.hypot(D[0][0] - A[0], D[0][2] - A[2]) > Math.hypot(D[1][0] - A[0], D[1][2] - A[2]) ? D[0] : D[1], L = Math.hypot(E[0] - A[0], E[2] - A[2]) || 1, ys = [p[1], p[1] + u[1], p[1] + v[1], p[1] + u[1] + v[1]]; this.thing({ x: (A[0] + E[0]) / 2, z: (A[2] + E[2]) / 2, c: (E[0] - A[0]) / L, s: (E[2] - A[2]) / L, hu: L / 2, hv: .02, y0: Math.min(...ys), y1: Math.max(...ys) }); }
     const c = this.chunk(mat, ...m), base = c.count;
     for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
       const s = i / nu, t = j / nv, d = sag ? sag(s, t) : 0;
@@ -177,7 +197,7 @@ export class Builder {
   }
   // ---- laje recortada pela pista. rects = [[a0,b0,a1,b1]...], holes idem
   slab(y, th, rects, { top = 'floor', side = 'wall', bottom = 'wall', holes = [], cell = 0.5, cut = true, tess = 2.2, seams = null } = {}) {
-    let A0 = 1e9, B0 = 1e9, A1 = -1e9, B1 = -1e9; for (const r of rects) { A0 = Math.min(A0, r[0]); B0 = Math.min(B0, r[1]); A1 = Math.max(A1, r[2]); B1 = Math.max(B1, r[3]); }
+    this.mute = true; let A0 = 1e9, B0 = 1e9, A1 = -1e9, B1 = -1e9; for (const r of rects) { A0 = Math.min(A0, r[0]); B0 = Math.min(B0, r[1]); A1 = Math.max(A1, r[2]); B1 = Math.max(B1, r[3]); }
     const na = Math.ceil((A1 - A0) / cell - 1e-6), nb = Math.ceil((B1 - B0) / cell - 1e-6), g = new Uint8Array(na * nb), inR = (r, a, b) => a > r[0] && a < r[2] && b > r[1] && b < r[3];
     const co = 8, busy = new Map(), X = (i) => Math.min(A1, A0 + i * cell), Z = (j) => Math.min(B1, B0 + j * cell); // a última fiada para na borda, mesmo que a medida não seja múltipla da malha
     for (let j = 0; j < nb; j++) for (let i = 0; i < na; i++) {
@@ -207,7 +227,7 @@ export class Builder {
       if (r.ax === 'a') this.box(side, r.s, y - th, lo, r.e, y, hi, { faces: r.out > 0 ? 'k' : 'f', solid: false });
       else this.box(side, lo, y - th, r.s, hi, y, r.e, { faces: r.out > 0 ? 'r' : 'l', solid: false });
     }
-    return { y, runs, has: (a, b) => at(Math.floor((a - A0) / cell), Math.floor((b - B0) / cell)) };
+    this.mute = false; return { y, runs, has: (a, b) => at(Math.floor((a - A0) / cell), Math.floor((b - B0) / cell)) };
   }
   // parede reta (a ou b constante) com vãos abertos onde a pista passa
   wall(a0, b0, a1, b1, y0, y1, th, mat, { cell = 0.25, extra = 0.05, minRun = 0.3, ...o } = {}) {
@@ -252,10 +272,10 @@ export class Builder {
       for (let i = 0; i < c.count; i++, v++) {
         const a = i * 3, px = R[a];
         if (px === px) {
-          if (px !== lx || R[a + 1] !== ly || R[a + 2] !== lz) { lx = px; ly = R[a + 1]; lz = R[a + 2]; const k = 1e15 + hash3(Math.round(lx * 2), Math.round(ly * 2), Math.round(lz * 2)); let s = keys.get(k); if (s === undefined) { s = size; keys.set(k, s); kind.push(1); at.push(lx, ly, lz, 0, 0, 0); size += 19; } ls = s; }
+          if (px !== lx || R[a + 1] !== ly || R[a + 2] !== lz) { lx = px; ly = R[a + 1]; lz = R[a + 2]; const k = 1e15 + hash3(qz(lx * 2), qz(ly * 2), qz(lz * 2)); let s = keys.get(k); if (s === undefined) { s = size; keys.set(k, s); kind.push(1); at.push(lx, ly, lz, 0, 0, 0); size += 19; } ls = s; }
           slot[v] = ls;
         } else {
-          const n = (Math.round(N[a] * 4) + 4) * 81 + (Math.round(N[a + 1] * 4) + 4) * 9 + Math.round(N[a + 2] * 4) + 4, k = hash3(Math.round(P[a] * 4), Math.round(P[a + 1] * 4), Math.round(P[a + 2] * 4)) * 729 + n; let s = keys.get(k);
+          const n = (qz(N[a] * 4) + 4) * 81 + (qz(N[a + 1] * 4) + 4) * 9 + qz(N[a + 2] * 4) + 4, k = hash3(qz(P[a] * 4), qz(P[a + 1] * 4), qz(P[a + 2] * 4)) * 729 + n; let s = keys.get(k);
           if (s === undefined) { s = size; keys.set(k, s); kind.push(0); at.push(P[a], P[a + 1], P[a + 2], N[a], N[a + 1], N[a + 2]); size += 4; } slot[v] = s;
         }
       }
@@ -275,6 +295,8 @@ export class Builder {
   }
   *bake(sky, o) { const it = this.samples(sky, o); let r; while (!(r = it.next()).done) yield r.value; return this.expand(r.value); }
 }
+// arredonda fora do meio exato: seno e cosseno mudam no último algarismo de um navegador para outro, e um empate não pode virar amostra nova
+const qz = (v) => Math.round(v + .00137);
 const hash3 = (x, y, z) => ((x + 8192) * 16384 + (z + 8192)) * 8192 + (y + 1024);
 
 export class Baker {
