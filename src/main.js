@@ -7,7 +7,10 @@ import { createSim } from './physics/sim.js';
 import burj from './levels/burj.js';
 import { createRig } from './rider/rig.js';
 import { createCameraRig } from './fx/camera.js';
+import { createHeliMotion } from './fx/heli-motion.js';
 import { createPost } from './fx/post.js';
+import { createNewsHelis } from './fx/news-helis.js';
+import { createFlipHeli } from './fx/flip-heli.js';
 import { createPanel } from './ui/panel.js';
 import { createIntro } from './ui/intro.js';
 import { createAudio } from './audio/audio.js';
@@ -28,7 +31,7 @@ const settings = { theme: store.get('theme', THEMES[0].id), quality: store.get('
 
 const level = burj;
 const track = level.buildTrack();
-const world = await level.buildWorld({ THREE, renderer, scene, track, settings, onProgress: (p) => intro.progress(p * 0.85) });
+const world = await level.buildWorld({ THREE, renderer, scene, track, settings, onProgress: (p) => intro.progress(p * 0.8) });
 scene.add(world.group);
 
 const rig = createRig({ THREE, renderer, settings, track, world });
@@ -36,7 +39,11 @@ scene.add(rig.group);
 if (rig.shadow) scene.add(rig.shadow);
 
 const sim = createSim({ track, world, bus, store });
+// helicópteros de reportagem: se algo falhar neles, o jogo segue sem
+const news = await createNewsHelis({ renderer, scene, track, world, sim, settings, onProgress: (p) => intro.progress(0.8 + p * 0.12) }).catch((e) => { console.error(e); return null; });
+const flip = await createFlipHeli({ scene, track, world, sim, settings, env: news?.env, sunDir: news?.sunDir, sunE: news?.sunE }).catch((e) => { console.error(e); return null; });
 const cameraRig = createCameraRig({ camera, track, rig, bus });
+const heliMotion = createHeliMotion({ THREE, heli: world.heli });
 const post = createPost({ THREE, renderer, scene, camera, settings });
 
 const panel = createPanel({ THREE, store, music, audio, level, onAction: handleAction });
@@ -51,9 +58,11 @@ applyTheme(settings.theme);
 
 // Ações vindas do painel do guidão.
 function handleAction(a) {
-  if (a.type === 'start') { sim.reset(0); sim.startDrop(); closeMenu('ride'); }
+  // só dá para saltar com o helicóptero no lugar
+  if (a.type === 'start' && !heliMotion.arrived) closeMenu('approach');
+  else if (a.type === 'start') { sim.reset(0); sim.startDrop(); closeMenu('ride'); }
   else if (a.type === 'resume') { sim.resume(); closeMenu('ride'); }
-  else if (a.type === 'restart') { sim.reset(0); cameraRig.cut(); closeMenu('standby'); }
+  else if (a.type === 'restart') { sim.reset(0); heliMotion.skip(); cameraRig.cut(); news?.cut(); flip?.cut(); closeMenu('standby'); }
   else if (a.type === 'theme') applyTheme(a.id);
   else if (a.type === 'quality') settings.quality = a.id;
 }
@@ -87,7 +96,7 @@ const input = createInput(canvas, {
     const uv = panelUV(x, y);
     const mode = sim.state.mode;
     if (menuModes.has(mode)) {
-      if (menuOpen) { if (uv) panel.tap(uv.x, 1 - uv.y); else if (mode === 'menu') closeMenu('standby'); }
+      if (menuOpen) { if (uv) panel.tap(uv.x, 1 - uv.y); else if (mode === 'menu') closeMenu(heliMotion.arrived ? 'standby' : 'approach'); }
       else if (uv) openMenu(mode === 'paused' ? 'pause' : mode === 'finish' ? 'finish' : 'home', mode === 'finish' ? sim.result : undefined);
     }
     else if (uv && mode === 'ride') { sim.pause(); openMenu('pause'); }
@@ -104,7 +113,7 @@ canvas.addEventListener('pointerdown', (e) => { pressOnPanel = !!panelUV(e.clien
 for (const t of ['pointerup', 'pointercancel']) canvas.addEventListener(t, () => { pressOnPanel = false; });
 bus.on('finish', () => setTimeout(() => openMenu('finish', sim.result), 2500));
 bus.on('crash', () => cameraRig.crash());
-bus.on('respawn', () => cameraRig.cut());
+bus.on('respawn', () => { cameraRig.cut(); news?.cut(); flip?.cut(); });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && sim.state.mode === 'ride') { sim.pause(); openMenu('pause'); }
   audio.setHidden(document.hidden);
@@ -130,28 +139,35 @@ function frame(now) {
 }
 function step(dt) {
   // largada: segurar o dedo fora do painel salta do helicóptero
-  if (intro.done && !menuOpen && !pressOnPanel && sim.state.mode === 'menu' && input.state.down) {
+  if (intro.done && heliMotion.arrived && !menuOpen && !pressOnPanel && sim.state.mode === 'menu' && input.state.down) {
     held += dt;
     if (held > 0.35) handleAction({ type: 'start' });
   } else held = 0;
   acc += dt;
   while (acc >= DT - 1e-7) { sim.step(DT, input.state); input.endStep?.(); acc -= DT; }
   const state = sim.state;
+  heliMotion.update(dt, state);
+  if (!menuOpen && panel.screen === 'approach' && heliMotion.arrived) closeMenu('standby');
   rig.update(dt, state);
   cameraRig.update(dt, state);
+  heliMotion.apply(camera, rig);
   world.update(dt, camera, state);
-  panel.update(dt, state);
-  audio.update(dt, state, camera);
+  heliMotion.applyCabin(world.cabin);
+  panel.update(dt, state, heliMotion.distance);
+  news?.update(dt, state, camera);
+  if (flip) { flip.update(dt, state, camera); if (rig.shadow && !flip.solid && flip.shown && state.s > flip.sec.s0 - 4 && state.s < flip.sec.s1 + 1) rig.shadow.visible = false; } // sem barriga no lugar, sem sombra no vazio
+  audio.update(dt, state, camera, news, flip);
   post.render(dt, state);
 }
 sim.reset(0);
-closeMenu('standby');
+closeMenu('approach');
 await rig.ready?.catch(() => {});
 step(1 / 60);
 intro.progress(1);
 requestAnimationFrame(frame);
 intro.reveal(() => {});
+heliMotion.start();
 
 // Gancho de teste (usado só no desenvolvimento).
 if (['localhost', '127.0.0.1'].includes(location.hostname))
-  window.__game = { sim, input, track, camera, rig, world, panel, post, audio, music, intro, step, handleAction, applyTheme, renderer, scene, cameraRig };
+  window.__game = { sim, input, track, camera, rig, world, panel, post, audio, music, intro, step, handleAction, applyTheme, renderer, scene, cameraRig, heliMotion, news, flip };

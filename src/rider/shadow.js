@@ -20,25 +20,26 @@ export function createShadow({ THREE, renderer, track, sunDir }) {
 
   const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion(), m = new THREE.Matrix4(), sc = new THREE.Vector3();
   const L = new THREE.Vector3(), C = new THREE.Vector3(), rx = new THREE.Vector3(), ry = new THREE.Vector3(), clr = new THREE.Color(), nd = {}, pt = {};
-  let n = 0;
+  const vp = new THREE.Matrix4(); let n = 0;
   return {
-    mesh,
+    mesh, texture: rt.texture,
     begin() { n = 0; },
     // cápsula entre dois pontos do mundo
     seg(x, y, r) {
       if (n >= MAX) return; a.copy(x); b.copy(y); d.subVectors(b, a); const l = d.length() || 1e-4;
       q.setFromUnitVectors(Y, d.divideScalar(l)); m.compose(a.add(b).multiplyScalar(0.5), q, sc.set(r, l / 1 * 1, r)); caps.setMatrixAt(n++, m);
     },
-    end(state, inside, on) {
-      mesh.visible = on; if (!on) return;
+    end(state, inside, on, cabDir) {   // cabDir: dentro do helicóptero só desenha a silhueta; quem recebe a sombra é o piso da cabine
+      mesh.visible = on && !cabDir; if (!on) return null;
       caps.count = n; caps.instanceMatrix.needsUpdate = true;
       const p = state.pos, h = state.heading;
-      L.copy(sunDir).lerp(Y, inside).normalize(); L.y = Math.max(L.y, 0.42); L.normalize();     // sombra não estica além do quadro
+      if (cabDir) L.copy(cabDir); else { L.copy(sunDir).lerp(Y, inside).normalize(); L.y = Math.max(L.y, 0.42); L.normalize(); }     // sombra não estica além do quadro
       C.set(p.x, p.y + 0.85, p.z);
       cam.position.copy(C).addScaledVector(L, 5); cam.up.set(Math.sin(h), 0, -Math.cos(h)); cam.lookAt(C); cam.updateMatrixWorld();
       rx.setFromMatrixColumn(cam.matrixWorld, 0); ry.setFromMatrixColumn(cam.matrixWorld, 1);
       const old = renderer.getRenderTarget(), alpha = renderer.getClearAlpha(); renderer.getClearColor(clr);
       renderer.setClearColor(0x000000, 0); renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, cam); renderer.setRenderTarget(old); renderer.setClearColor(clr, alpha);
+      if (cabDir) return vp.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
       // centro da sombra no chão
       const gy = Number.isFinite(state.groundY) ? state.groundY : p.y, H = Math.max(0, C.y - gy);
       const ox = -L.x / L.y * H, oz = -L.z / L.y * H, ds = ox * Math.sin(h) - oz * Math.cos(h), dl = ox * Math.cos(h) + oz * Math.sin(h);

@@ -1,4 +1,4 @@
-export const GAME = { name: 'Skyscraper Extreme Downhill', author: 'Franciomar Silva', build: '1.0', stage: 'BETA' };
+export const GAME = { name: 'Skyscraper Extreme Downhill', author: 'Franciomar Silva', build: '2.0', stage: 'BETA' };
 export const G = 9.81;
 export const PHYS_HZ = 120;
 

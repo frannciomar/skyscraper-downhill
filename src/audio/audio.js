@@ -1,6 +1,7 @@
 // Som da prova: tudo sintetizado (dsp.js) e dirigido pela física, passando por uma "câmera de ação"
 // (saturação leve, compressor que respira, corte de extremos).
 import { RECIPES, roomIR, SURFACES, TIRE_SPEEDS, HUB_SPEEDS } from './dsp.js';
+import { createHeliSound } from './heli-sound.js';
 
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 const num = (v, d = 0) => (Number.isFinite(v) ? v : d);
@@ -22,7 +23,7 @@ function loadBank(bank) {
 
 export function createAudio({ bus, music, store, context = null }) {
   const bank = new Map(), ready = loadBank(bank);
-  let ctx = null, N = null, hidden = false;
+  let ctx = null, N = null, hidden = false, press = null;
   let volume = store.get('sfxVolume', 0.9);
 
   // estado contínuo
@@ -72,14 +73,14 @@ export function createAudio({ bus, music, store, context = null }) {
     const c = ctx, G = (v = 1) => { const g = c.createGain(); g.gain.value = v; return g; }, F = (t, f, q = 0.7, db = 0) => { const b = c.createBiquadFilter(); b.type = t; b.frequency.value = f; b.Q.value = q; b.gain.value = db; return b; };
     const curve = (fn) => { const a = new Float32Array(2049); for (let i = 0; i < 2049; i++) a[i] = fn(i / 1024 - 1); const w = c.createWaveShaper(); w.curve = a; return w; };
     const comp = (th, ra, at, re, kn) => { const k = c.createDynamicsCompressor(); k.threshold.value = th; k.ratio.value = ra; k.attack.value = at; k.release.value = re; k.knee.value = kn; return k; };
-    N = { bus: G(), wind: G(), place: G(), conv: c.createConvolver(), send: G(0), wet: G(0.55), dL: c.createDelay(0.1), dR: c.createDelay(0.1), echo: G(0), muffle: F('lowpass', 18000, 0.5), sfx: G(volume * volume), out: G(), ui: G() };
+    N = { bus: G(), wind: G(), place: G(), press: G(), conv: c.createConvolver(), send: G(0), wet: G(0.55), dL: c.createDelay(0.1), dR: c.createDelay(0.1), echo: G(0), muffle: F('lowpass', 18000, 0.5), sfx: G(volume * volume), out: G(), ui: G() };
     // sala (convolução) + reflexo curto das paredes de cada lado
     const ir = roomIR(c.sampleRate), ib = c.createBuffer(2, ir[0].length, c.sampleRate); ir.forEach((x, i) => ib.copyToChannel(x, i)); N.conv.normalize = false; N.conv.buffer = ib;
     const mg = c.createChannelMerger(2), elp = F('lowpass', 3200), windHP = F('highpass', 30), windLP = F('lowpass', 9000, 0.4);
     N.windLP = new Param(windLP.frequency, 9000, 0.02); N.wind.connect(windHP).connect(windLP);
     if (c.createStereoPanner) { const p = c.createStereoPanner(); N.windPan = new Param(p.pan, 0, 0.02); windLP.connect(p); N.windOut = p; } else N.windOut = windLP;
     const pre = G(0.5);
-    N.bus.connect(pre); N.windOut.connect(pre); N.place.connect(pre);
+    N.bus.connect(pre); N.windOut.connect(pre); N.place.connect(pre); N.press.connect(pre); { const s = G(0.35); N.press.connect(s).connect(N.send); }
     N.bus.connect(N.send).connect(N.conv); N.place.connect(N.send); N.conv.connect(N.wet).connect(pre);
     N.bus.connect(elp); elp.connect(N.echo); N.echo.connect(N.dL).connect(mg, 0, 0); N.echo.connect(N.dR).connect(mg, 0, 1); mg.connect(pre);
     // câmera de ação: passa-alta, cápsula que satura, ganho automático, presença, fim de banda
@@ -147,7 +148,8 @@ export function createAudio({ bus, music, store, context = null }) {
   function cutTires() { for (const [n, l] of loops) if (/^(tire_|brake|squeal|skid|chain$)/.test(n)) l.set(0, 1, 0.006); }
 
   // ---------- quadro a quadro ----------
-  function update(dt, st, camera) {
+  let flipW = -1, flipH = -1;
+  function update(dt, st, camera, news = null, flip = null) {
     if (!ctx || hidden || !st) return;
     clock += dt; cur = st; mode = st.mode;
     const v = Math.abs(num(st.speed)), vy = num(st.vy), air = !!st.airborne, moving = mode === 'ride' || mode === 'drop' || (mode === 'finish' && v > 0.3), crash = mode === 'crash', idle = mode === 'paused' || mode === 'finish';
@@ -162,6 +164,14 @@ export function createAudio({ bus, music, store, context = null }) {
       const inn = clamp(1 - (heliDist - 0.8) / 2.6), dop = 1 - 0.8 * away / 343, pause = mode === 'paused' ? 0.35 : 1, far = heliDist < 420 ? 1 / (1 + (heliDist / 16) ** 1.35) : 0;
       loop('heliIn').set(0.62 * inn * pause, dop, 0.09);
       loop('heliOut').set((0.95 * (1 - inn * 0.85)) * far * pause * (1 - inside * 0.8), dop, 0.09);
+    }
+
+    // helicópteros de reportagem: fontes no espaço, com atraso do som (doppler), direção e baque das pás
+    if (news || flip) { press ??= createHeliSound({ ctx, bank, dest: N.press, shot }); press.update(dt, [...(news?.craft || []), ...(flip ? [flip] : [])], camera, { inside, cabin: mode === 'menu' ? 1 : 0, pause: mode === 'paused' ? 0.3 : 1 }); }
+    // cambalhota: ar deslocado no giro, chapa oca quando as rodas batem na barriga
+    if (flip) {
+      if (flip.whoosh !== flipW) { if (flipW >= 0 && flip.whoosh > flipW) { shot('gust', { g: 0.7, rate: 0.6 }); shot('whoosh', { g: 0.75, rate: 0.42 }); } flipW = flip.whoosh; }
+      if (flip.hits !== flipH) { if (flipH >= 0 && flip.hits > flipH) { shot('clang', { g: 0.75, rate: 0.55, lp: 3200, jitter: 0.03 }); shot('clang', { g: 0.4, rate: 0.82, lp: 5200, delay: 0.045 }); shot('slap', { g: 0.5, rate: 0.5 }); shot('clang', { g: 0.16, rate: 1.3, delay: 0.16, pan: 0.4 }); } flipH = flip.hits; }
     }
 
     // interior: some o vento, entra a sala

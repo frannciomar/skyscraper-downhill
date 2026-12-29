@@ -15,10 +15,10 @@ const LEVELS = [
 const QUALITY = [['auto', 'Auto'], ['low', 'Baixa'], ['medium', 'Média'], ['high', 'Alta']];
 const HOWTO = {
   pista: [['Segure o dedo', 'Pedala', 'hold'], ['Leve para os lados', 'Vira', 'side'], ['Solte a tela', 'Freia', 'lift'],
-    ['Puxe para baixo', 'Agacha', 'down'], ['Suba no fim da rampa', 'Salta mais', 'up'], ['Toque neste painel', 'Pausa', 'panel']],
+    ['Puxe para baixo e suba', 'Pula obstáculo', 'down'], ['Suba no fim da rampa', 'Salta mais', 'up'], ['Toque neste painel', 'Pausa', 'panel']],
   ar: [['Arraste para um lado', 'Whip', 'one'], ['Arraste longe e rápido', 'Giro de guidão', 'far'], ['Arraste para cima', 'Superman', 'up'],
     ['Arraste para baixo', 'Tabletop', 'down'], ['Volte o dedo ao centro', 'Recolhe', 'center'], ['Manobra aberta derruba', 'Pouse reto', 'land']],
-  pc: [['Espaço ou seta', 'Pedala', ['Espaço', '↑']], ['Setas', 'Vira', ['←', '→']], ['S ou seta', 'Agacha', ['S', '↓']],
+  pc: [['Espaço ou seta', 'Pedala', ['Espaço', '↑']], ['Setas', 'Vira', ['←', '→']], ['Segure S e solte', 'Pula obstáculo', ['S', '↓']],
     ['Setas durante o salto', 'Manobra', ['←', '↑', '↓', '→']], ['Tecla Esc', 'Pausa', ['Esc']], ['Aperte e arraste', 'Igual ao dedo', 'mouse']],
 };
 const PAGES = [['pista', 'Na pista'], ['ar', 'No ar'], ['pc', 'Teclado']];
@@ -113,8 +113,18 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
   };
 
   // ---------- telas ----------
+  let metres = 0;
   const BUILD = `${GAME.stage} · BUILD ${GAME.build}`;
   const screens = {
+    // A caminho do prédio: ainda não dá para saltar.
+    approach() {
+      if (!drawLogo(g, M + 40, 40, W - 2 * M - 80, C.ink)) text('SKYSCRAPER', W / 2, 150, 110, C.ink, { align: 'center', weight: 800 });
+      rect(M, 320, W - 2 * M, 250, C.ink);
+      text('A caminho do salto', W / 2, 408, 62, C.light, { align: 'center', weight: 800, max: W - 90 });
+      text(`${metres} m`, W / 2, 530, 112, theme.accent, { align: 'center', weight: 800 });
+      text('Toque no painel: menu', W / 2, 662, 62, C.ink, { align: 'center', max: W - 60 });
+      text(BUILD, W / 2, 736, 46, C.mute, { align: 'center', weight: 700 });
+    },
     // Painel visto de cima da bike, antes da largada: o menu só abre quando tocam nele.
     standby() {
       if (!drawLogo(g, M + 40, 40, W - 2 * M - 80, C.ink)) text('SKYSCRAPER', W / 2, 150, 110, C.ink, { align: 'center', weight: 800 });
@@ -449,9 +459,11 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
       else if (h?.list && t - lastDrag < 150) { scroll -= (v - lastV) * H; dirty = true; }
       lastV = v; lastDrag = t;
     },
-    update(dt) {
+    update(dt, state, distance = 0) {
       clock += dt;
       const s = screen();
+      const m = Math.ceil(distance);
+      if (m !== metres) { metres = m; if (s === 'approach') dirty = true; }
       if (press && clock > press.until) { press = null; dirty = true; }
       if (notice && clock > notice.until) { notice = null; dirty = true; }
       if (problem && clock > problem.until) { problem = null; dirty = true; }

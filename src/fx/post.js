@@ -1,25 +1,71 @@
-// Pipeline de imagem: mundo (HDR) -> borrão de movimento em meia resolução -> fotômetro/exposição (GPU, sem leitura) ->
-// piloto nítido em alvo próprio -> composição com lente, curva, vinheta e grão.
+// Pipeline de imagem: mundo (HDR + profundidade) -> oclusão de contato -> borrão de movimento por profundidade, em meia resolução ->
+// pirâmide de luz (halação e exposição local) -> fotômetro/exposição (GPU, sem leitura) -> piloto nítido em alvo próprio ->
+// composição com lente, curva, vinheta e grão. Nos níveis baixos caem, nesta ordem: oclusão, profundidade, aberração.
 import * as THREE from 'three';
 
 const RAD = Math.PI / 180;
 const VS = `precision highp float; in vec3 position; out vec2 vUv; void main(){ vUv = position.xy*.5+.5; gl_Position = vec4(position.xy,0.,1.); }`;
 const HEAD = `precision highp float; precision highp sampler2D; in vec2 vUv; out vec4 o;`;
+// curva do filme: y = x(ax+b) / (x(cx+d)+e). As telas da camada 1 desfazem esta mesma conta (patchScreens).
+const F = { a: 2.51, b: .06, c: 2.43, d: .62, e: .125 }, f = (x) => x.toFixed(4);
 const CURVE = `
-vec3 filmic(vec3 x){ return clamp((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14),0.,1.); }`;
+vec3 filmic(vec3 x){ return clamp((x*(${f(F.a)}*x+${f(F.b)}))/(x*(${f(F.c)}*x+${f(F.d)})+${f(F.e)}),0.,1.); }`;
+// profundidade -> distância no eixo da câmera, em metros
+const DEPTH = `uniform highp sampler2D tDepth; uniform vec2 uNF;
+float Z(vec2 u){ return uNF.x*uNF.y/(uNF.y-texture(tDepth,u).r*(uNF.y-uNF.x)); }`;
+
+// oclusão de contato (meia resolução): cantos, pés de objeto, encontro de parede e laje
+const FS_AO = HEAD + DEPTH + `
+uniform vec2 uTan;
+// lê sempre no centro do texel: ler entre dois texels cria listras no chão
+vec3 P(vec2 u){ vec2 S=vec2(textureSize(tDepth,0)); u=(clamp(floor(u*S),vec2(0.),S-1.)+.5)/S; float z=Z(u); return vec3((u*2.-1.)*uTan*z,z); }
+void main(){
+  vec3 c=P(vUv); if(c.z>70.){ o=vec4(1.); return; }
+  vec2 t=1./vec2(textureSize(tDepth,0))*2.;
+  vec3 r=P(vUv+vec2(t.x,0.))-c, l=c-P(vUv-vec2(t.x,0.)), u=P(vUv+vec2(0.,t.y))-c, d=c-P(vUv-vec2(0.,t.y));
+  vec3 n=normalize(cross(abs(u.z)<abs(d.z)?u:d, abs(r.z)<abs(l.z)?r:l)); if(dot(n,c)>0.) n=-n;
+  float R=.75, sc=min(R/c.z/uTan.y*.5,.16), s=0.; ivec2 t4=ivec2(gl_FragCoord.xy)&3; float j=(float(((t4.x+t4.y*4)*7)&15)+.5)/16.; float asp=uTan.y/uTan.x;
+  for(int i=0;i<TAPS;i++){
+    float q=(float(i)+j)/float(TAPS), a=(float(i)*2.39996)+j*6.2832;
+    vec3 v=P(vUv+vec2(cos(a)*asp,sin(a))*sc*(.08+.92*q))-c; float dd=dot(v,v);
+    s+=max(dot(v,n)-.012*c.z*.3-.01,0.)/(dd+.02)*(1.-smoothstep(R*R*.3,R*R*2.2,dd))*(.35+q);
+  }
+  o=vec4(mix(exp(-s*3.1/float(TAPS)),1.,smoothstep(40.,70.,c.z)));
+}`;
+// pirâmide: cor + log da luminância (alfa) para a exposição local. Um único ponto inválido (NaN ou negativo) viraria um retângulo escuro na tela: é barrado na entrada.
+const FS_DOWN = HEAD + `
+uniform sampler2D tSrc; uniform vec2 uTx;
+vec4 T(vec2 d){ vec4 c=texture(tSrc,vUv+d*uTx); c.rgb=max(min(c.rgb,vec3(14.)),vec3(0.)); if(!(c.r+c.g+c.b<99.)) c.rgb=vec3(.2); c.a=log2(dot(c.rgb,vec3(.2126,.7152,.0722))+.004); return c; }
+void main(){ o=T(vec2(0.))*.25+(T(vec2(-1.,-1.))+T(vec2(1.,-1.))+T(vec2(-1.,1.))+T(vec2(1.,1.)))*.1875; }`;
+// junta os 5 níveis numa passada só. Os níveis são mipmaps feitos pela GPU: trocar de alvo 9 vezes custava mais que toda a cidade.
+const FS_UP = HEAD + `
+uniform sampler2D tSrc;
+vec4 M(int i){ vec2 d=.7/vec2(textureSize(tSrc,i)); float l=float(i); return (textureLod(tSrc,vUv-d,l)+textureLod(tSrc,vUv+d,l)+textureLod(tSrc,vUv+vec2(d.x,-d.y),l)+textureLod(tSrc,vUv+vec2(-d.x,d.y),l))*.25; }
+void main(){ vec4 c=M(4); for(int i=3;i>=1;i--) c=mix(M(i),c,vec4(vec3(.62),.9)); o=mix(textureLod(tSrc,vUv,0.),c,vec4(vec3(.62),.9)); }`;
 
 const FS_BLUR = HEAD + `
+#ifdef DEEP
+` + DEPTH + `
+#endif
+
 uniform sampler2D tWorld; uniform vec2 uTan, uPx; uniform vec3 uT, uW, uUp; uniform float uEye, uRad, uOpen, uMax, uDefocus, uSeed;
 #define N 8
-vec3 S(vec2 u){ return min(texture(tWorld, clamp(u, vec2(.002), vec2(.998))).rgb, vec3(48.)); }
+vec3 S(vec2 u){ return clamp(texture(tWorld, clamp(u, vec2(.002), vec2(.998))).rgb, vec3(0.), vec3(48.)); }
 void main(){
   vec2 p = (vUv*2.-1.)*uTan;
   // fluxo óptico da translação (uT = deslocamento durante o obturador) com profundidade estimada: chão + túnel
   vec2 m = -(uT.xy + p*uT.z);
+#ifdef DEEP
+  // com profundidade real; o vizinho mais próximo manda, para a borda de um poste também borrar
+  vec2 e=vec2(.007,.007*uTan.x/uTan.y);
+  float zi=min(Z(vUv),min(min(Z(vUv+e),Z(vUv-e)),min(Z(vUv+vec2(e.x,-e.y)),Z(vUv+vec2(-e.x,e.y)))));
+  vec2 f = m/max(zi,.35);
+#else
   float ground = max(0., -(dot(p,uUp.xy)-uUp.z))/uEye;
   float above = smoothstep(-.05,.25, dot(p,uUp.xy)-uUp.z);
   float tun = min(length(m)/max(length(uT),1e-4),1.6)/uRad*(1.-above*uOpen);
   vec2 f = m*max(ground,tun);
+#endif
   // rotação da cabeça
   float z = uW.x*p.y-uW.y*p.x;
   f += vec2(uW.y+uW.z*p.y, -uW.x-uW.z*p.x) - p*z;
@@ -50,7 +96,7 @@ void main(){
   }
   float L=s/max(w,.001);
   // compensa só parte da diferença: ao sol a imagem fica clara, o interior continua mais escuro
-  float goal=clamp(-1.02-.5*max(L+2.5,0.)-.78*clamp(L+2.5,-1.5,0.)-.92*min(L+4.,0.), -3., 3.);
+  float goal=clamp(-.90-.5*max(L+2.5,0.)-.78*clamp(L+2.5,-1.5,0.)-.92*min(L+4.,0.), -3., 3.);
   vec4 p=texelFetch(tPrev,ivec2(0),0);
   float ev=p.r, lag=p.g;
   if(uCut>.5||!(ev>-20.&&ev<20.)){ ev=goal+.35; lag=goal; }
@@ -63,8 +109,9 @@ void main(){
   o=vec4(ev,lag,L,1.);
 }`;
 const FS_FINAL = HEAD + CURVE + `
-uniform sampler2D tWorld, tBlur, tRig, tExp; uniform float uK, uAsp, uTime, uGrain, uVig, uSharp, uRigGain; uniform vec2 uOut;
+uniform sampler2D tWorld, tBlur, tRig, tExp, tGlow, tAO, tDirt; uniform float uK, uAsp, uTime, uGrain, uVig, uSharp, uRigGain, uLocal, uGlow; uniform vec2 uOut, uAOpx;
 float h12(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
+const vec3 Y=vec3(.2126,.7152,.0722);
 void main(){
   vec2 n=vUv*2.-1.;
   float r2=(n.x*n.x*uAsp*uAsp+n.y*n.y)/(uAsp*uAsp+1.);        // 1 no canto
@@ -75,26 +122,51 @@ void main(){
   vec2 ca=n*r2*r2*.9/uOut;                                    // até ~1 px no canto
   w.r=texture(tWorld,u+ca).r; w.b=texture(tWorld,u-ca).b;
 #endif
-  w=min(w,vec3(48.));
+  w=clamp(w,vec3(0.),vec3(48.));
   vec3 hi=w-b.rgb; w+=clamp(hi*uSharp*(1.-b.a),-.25*w-.02,.25*w+.02); // nitidez de câmera, só onde não há borrão
   w=mix(w,b.rgb,b.a);
+  float e=exp2(texelFetch(tExp,ivec2(0),0).r);
+#ifdef AO
+  float ao=.25*(texture(tAO,u+uAOpx).r+texture(tAO,u-uAOpx).r+texture(tAO,u+vec2(uAOpx.x,-uAOpx.y)).r+texture(tAO,u+vec2(-uAOpx.x,uAOpx.y)).r);
+  w*=mix(ao,1.,.65*smoothstep(.12,.55,dot(w,Y)*e));           // sol direto não é ocluído
+#else
+  w*=.95;                                                     // sem oclusão: mesmo brilho médio, para a troca de nível não piscar
+#endif
+  vec4 bl=texture(tGlow,u);
+  // exposição local, como o HDR das câmeras de ação: abre a sombra e segura a janela, em áreas grandes
+  float loc=clamp(-.3*(bl.a+log2(e)+2.6),-.75,.85)*uLocal; w*=exp2(loc);
+  vec3 g0=bl.rgb*exp2(loc*.5);
+  w=mix(w,g0,uGlow)+max(g0-1.2/e,0.)*vec3(.075,.032,.018)*uGlow*12.;  // véu da lente + halação avermelhada no que estoura
+#ifdef CA
+  w+=max(g0-.5/e,0.)*texture(tDirt,vUv).r*.10;                // poeira na lente: só aparece contra a luz
+#endif
   vec4 g=texture(tRig,u);
   vec3 c=max(w*(1.-clamp(g.a,0.,1.))+g.rgb*uRigGain,0.);
-  float e=exp2(texelFetch(tExp,ivec2(0),0).r);
   c*=e*(1.-uVig*r2);
-  c*=vec3(1.035,1.,.955);                                     // sol levemente quente
-  c=min(filmic(c)*1.12,1.);                                 // céu estoura chapado, sem brilho vazando
-  float l=dot(c,vec3(.2126,.7152,.0722));
-  c=mix(vec3(l),c,mix(.86,1.06,smoothstep(.02,.5,l)));         // cor contida, sobretudo na sombra
+  c*=vec3(1.05,1.,.94);                                      // sol levemente quente
+  c=min(filmic(c)*1.15,1.);
+  float l=dot(c,Y);
+  c=mix(vec3(l),c,mix(.95,1.12,smoothstep(.01,.35,l))*(1.-.35*smoothstep(.75,1.,l))); c=max(c,0.);
+  c=mix(c,c*vec3(.955,.995,1.075),(1.-smoothstep(.0,.22,l))*.8);   // sombra puxa para o azul do céu
   c=mix(12.92*c, 1.055*pow(max(c,1e-5),vec3(1./2.4))-.055, step(.0031308,c));
-  c=mix(c,c*c*(3.-2.*c),.36);                                 // contraste de câmera de ação
+  c=mix(c,c*c*(3.-2.*c),.5);                                 // contraste de câmera de ação
+  vec2 gp=floor(gl_FragCoord.xy*.75);
   float gr=h12(gl_FragCoord.xy+fract(uTime*7.13)*vec2(517.,911.))+h12(gl_FragCoord.yx+fract(uTime*3.71)*vec2(313.,677.))-1.;
-  c+=gr*uGrain*(1.7-1.2*l)*(1.-.8*smoothstep(.85,1.,l));
+  float gc=h12(gp+fract(uTime*5.37)*vec2(733.,419.))-.5;      // ruído de cor do sensor, mais grosso
+  c+=(vec3(gr)+vec3(gc,-.35*gc,-gc)*.7)*uGrain*(1.7-1.2*l)*(1.-.8*smoothstep(.85,1.,l));
   o=vec4(c,1.);
 }`;
 
 // degraus de resolução interna, em milhões de pixels
 const LEVELS = [2.2, 1.5, 1.2, 0.95, 0.75, 0.6, 0.47, 0.36];
+
+function dirt() { // poeira e marcas de dedo na lente
+  const c = document.createElement('canvas'); c.width = 256; c.height = 512; const g = c.getContext('2d'); let a = 7; const r = () => (a = (a * 16807) % 2147483647) / 2147483647;
+  g.fillStyle = '#000'; g.fillRect(0, 0, 256, 512);
+  for (let i = 0; i < 90; i++) { const x = r() * 256, y = r() * 512, R = 1.5 + r() * r() * 17, q = g.createRadialGradient(x, y, 0, x, y, R), v = .05 + r() * .2; q.addColorStop(0, `rgba(255,255,255,${v})`); q.addColorStop(.7, `rgba(255,255,255,${v * .8})`); q.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = q; g.fillRect(x - R, y - R, 2 * R, 2 * R); }
+  g.strokeStyle = 'rgba(255,255,255,.07)'; for (let i = 0; i < 26; i++) { g.lineWidth = .5 + r() * 2; const x = r() * 256, y = r() * 512; g.beginPath(); g.moveTo(x, y); g.quadraticCurveTo(x + r() * 60 - 30, y + r() * 60 - 30, x + r() * 90 - 45, y + r() * 90 - 45); g.stroke(); }
+  return new THREE.CanvasTexture(c);
+}
 
 export function createPost({ THREE: _T, renderer, scene, camera, settings = {} }) {
   const gl = renderer.getContext();
@@ -104,9 +176,12 @@ export function createPost({ THREE: _T, renderer, scene, camera, settings = {} }
   const touch = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
   const opt = { type, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false, stencilBuffer: false };
   const mk = (w, h, o) => new THREE.WebGLRenderTarget(w, h, { ...opt, ...o });
-  const world = mk(4, 4, { depthBuffer: true, samples: Math.min(4, maxSamples), resolveDepthBuffer: false });
+  const world = mk(4, 4, { depthBuffer: true, samples: Math.min(4, maxSamples) });
+  world.depthTexture = new THREE.DepthTexture(4, 4, THREE.UnsignedIntType); world.depthTexture.minFilter = world.depthTexture.magFilter = THREE.NearestFilter;
   const rigT = mk(4, 4, { depthBuffer: true, samples: Math.min(4, maxSamples), resolveDepthBuffer: false });
   const blur = mk(4, 4, { depthBuffer: false });
+  const aoT = new THREE.WebGLRenderTarget(4, 4, { format: THREE.RedFormat, type: THREE.UnsignedByteType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+  const down = mk(4, 4, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }), glow = mk(4, 4, { depthBuffer: false });
   const meter = mk(16, 16, { depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
   let expA = mk(1, 1, { depthBuffer: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }), expB = expA.clone();
 
@@ -118,10 +193,12 @@ export function createPost({ THREE: _T, renderer, scene, camera, settings = {} }
   const mat = (fs, u, defines = {}) => new THREE.RawShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VS, fragmentShader: fs, defines,
     uniforms: Object.fromEntries(Object.entries(u).map(([k, value]) => [k, { value }])), depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.NoBlending });
   const v2 = () => new THREE.Vector2(), v3 = () => new THREE.Vector3();
-  const mBlur = mat(FS_BLUR, { tWorld: world.texture, uTan: v2(), uPx: v2(), uT: v3(), uW: v3(), uUp: v3(), uEye: 1.5, uRad: 4, uOpen: 0.7, uMax: 0.11, uDefocus: 0, uSeed: 0 });
+  const mBlur = mat(FS_BLUR, { tWorld: world.texture, uTan: v2(), uPx: v2(), uT: v3(), uW: v3(), uUp: v3(), uEye: 1.5, uRad: 4, uOpen: 0.7, uMax: 0.11, uDefocus: 0, uSeed: 0, tDepth: world.depthTexture, uNF: v2() }, { DEEP: 1 });
+  const mAO = mat(FS_AO, { tDepth: world.depthTexture, uNF: v2(), uTan: v2() }, { TAPS: 9 });
+  const mDown = mat(FS_DOWN, { tSrc: blur.texture, uTx: v2() }), mUp = mat(FS_UP, { tSrc: down.texture });
   const mMeter = mat(FS_METER, { tWorld: world.texture });
   const mAdapt = mat(FS_ADAPT, { tMeter: meter.texture, tPrev: null, uDt: 0, uCut: 1, uFixed: hdr ? 0 : 1 });
-  const mFinal = mat(FS_FINAL, { tWorld: world.texture, tBlur: blur.texture, tRig: rigT.texture, tExp: null, uK: 0, uAsp: 1, uTime: 0, uGrain: 0.018, uVig: 0.2, uSharp: 0.45, uRigGain: 1, uOut: v2() }, { CA: 1 });
+  const mFinal = mat(FS_FINAL, { tWorld: world.texture, tBlur: blur.texture, tRig: rigT.texture, tExp: null, uK: 0, uAsp: 1, uTime: 0, uGrain: 0.018, uVig: 0.2, uSharp: 0.45, uRigGain: 1, uOut: v2(), tGlow: glow.texture, tAO: aoT.texture, tDirt: dirt(), uLocal: hdr ? 1 : 0, uGlow: 0.05, uAOpx: v2() }, { CA: 1, AO: 1 });
   function pass(m, target) { quad.material = m; renderer.setRenderTarget(target); renderer.render(qScene, qCam); }
 
   // ---- telas (toneMapped:false na camada 1): desfaz exposição e curva para manter o brilho escolhido pelo painel
@@ -140,8 +217,8 @@ export function createPost({ THREE: _T, renderer, scene, camera, settings = {} }
           old?.call(this, sh, r);
           sh.uniforms.tScreenExp = uExp;
           sh.fragmentShader = 'uniform highp sampler2D tScreenExp;\n' + sh.fragmentShader.replace(/}\s*$/, `
-            { vec3 y=clamp(gl_FragColor.rgb,0.,1.)*.93; vec3 A=2.51-2.43*y, B=.03-.59*y;
-              gl_FragColor.rgb=(-B+sqrt(max(B*B+.56*A*y,0.)))/(2.*A)*exp2(-texelFetch(tScreenExp,ivec2(0),0).r); }\n}`);
+            { vec3 y=clamp(gl_FragColor.rgb,0.,1.)*.93; vec3 A=${f(F.a)}-${f(F.c)}*y, B=${f(F.b)}-${f(F.d)}*y;
+              gl_FragColor.rgb=(-B+sqrt(max(B*B+${f(4 * F.e)}*A*y,0.)))/(2.*A)*exp2(-texelFetch(tScreenExp,ivec2(0),0).r); }\n}`);
         };
         m.customProgramCacheKey = () => key + '|tela';
         m.needsUpdate = true;
@@ -150,7 +227,7 @@ export function createPost({ THREE: _T, renderer, scene, camera, settings = {} }
   }
 
   // ---- resolução adaptativa
-  let W = 1, H = 1, level = 0, avg = 1 / 60, n = 0, calm = 0, hold = 0, before = 0, trial = false, ceiling = 0, quality = null;
+  let W = 1, H = 1, level = 0, avg = 1 / 60, n = 0, calm = 0, hold = 0, before = 0, trial = false, ceiling = 0, quality = null, ao = true, deep = true;
   function bounds() {
     const q = String(settings.quality || 'auto').toLowerCase();
     if (/alt|high/.test(q)) return [0, 3, touch ? 1 : 0];
@@ -168,7 +245,11 @@ export function createPost({ THREE: _T, renderer, scene, camera, settings = {} }
     world.setSize(w, h); blur.setSize(w >> 1, h >> 1);
     const [a, b] = sizeAt(level - 2); rigT.setSize(a, b);
     mBlur.uniforms.uPx.value.set(w, h);
-    const ca = level < 6; if (!!mFinal.defines.CA !== ca) { if (ca) mFinal.defines.CA = 1; else delete mFinal.defines.CA; mFinal.needsUpdate = true; }
+    down.setSize(Math.max(16, w >> 2), Math.max(16, h >> 2)); glow.setSize(down.width, down.height); mDown.uniforms.uTx.value.set(2 / w, 2 / h);
+    aoT.setSize(w >> 1, h >> 1); mFinal.uniforms.uAOpx.value.set(1 / (w >> 1), 1 / (h >> 1));
+    ao = level < 5; deep = level < 6; world.resolveDepthBuffer = deep;
+    const def = (m, k, on) => { if (!!m.defines[k] !== on) { if (on) m.defines[k] = 1; else delete m.defines[k]; m.needsUpdate = true; } };
+    def(mFinal, 'CA', level < 6); def(mFinal, 'AO', ao); def(mBlur, 'DEEP', deep);
   }
   function setLevel(l) { const [a, b] = bounds(); l = Math.max(a, Math.min(b, l)); if (l === level) return false; level = l; apply(); return true; }
   function adapt(dt) {
@@ -209,13 +290,13 @@ export function createPost({ THREE: _T, renderer, scene, camera, settings = {} }
     renderer.getClearColor(clear); renderer.toneMapping = THREE.NoToneMapping;
 
     // 1. mundo — near maior dá precisão de profundidade para a cidade lá embaixo
-    camera.layers.set(0); camera.near = 0.12; camera.updateProjectionMatrix();
+    camera.layers.set(0); camera.near = 0.12; const wf = camera.far; camera.updateProjectionMatrix();
     renderer.setRenderTarget(world); renderer.render(scene, camera);
 
     // 2. borrão
     const u = mBlur.uniforms, th = Math.tan(camera.fov * RAD / 2);
     q.copy(camera.quaternion).invert();
-    const shutter = 1 / 85;
+    const shutter = 1 / 110;
     u.uTan.value.set(th * camera.aspect, th);
     T.copy(fx.vel).applyQuaternion(q); u.uT.value.copy(T).multiplyScalar(shutter * (1 - menu));
     u.uW.value.copy(fx.omega).multiplyScalar(shutter * 0.75 * (1 - menu));
@@ -226,7 +307,11 @@ export function createPost({ THREE: _T, renderer, scene, camera, settings = {} }
     u.uMax.value = (0.11 + 0.12 * fx.tumble) * Math.min(1, 0.85 / camera.aspect + 0.15);
     u.uDefocus.value = 0.011 * menu + 0.003 * fx.tumble;
     u.uSeed.value = Math.floor(time * 60) % 64 * 5.588;
+    u.uNF.value.set(0.12, wf);
     pass(mBlur, blur);
+    if (ao) { mAO.uniforms.uNF.value.set(0.12, wf); mAO.uniforms.uTan.value.copy(u.uTan.value); pass(mAO, aoT); }
+    // pirâmide de luz
+    pass(mDown, down); pass(mUp, glow);
 
     // 3. exposição
     pass(mMeter, meter);

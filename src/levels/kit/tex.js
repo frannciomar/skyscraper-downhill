@@ -118,7 +118,7 @@ export async function makeTextures({ aniso = 8, small = false, onProgress = () =
     onProgress(++done / all.length);
     await new Promise((r) => setTimeout(r));
   }
-  { const S = 256, a = fbm(S, S, 5, 5, 5, 31), b = fbm(S, S, 14, 14, 4, 37); T.macro = wrap(bake(S, S, (i, x, y, o) => { o[0] = 255 * sm(.25, .75, a[i]); o[1] = 255 * sm(.25, .75, b[i]); o[2] = 128; }), { srgb: false, aniso: 2 }); }
+  { const S = 256, a = fbm(S, S, 5, 5, 5, 31), b = fbm(S, S, 14, 14, 4, 37), f = fbm(S, S, 48, 48, 3, 41, .75); T.macro = wrap(bake(S, S, (i, x, y, o) => { o[0] = 255 * sm(.25, .75, a[i]); o[1] = 255 * sm(.25, .75, b[i]); o[2] = 255 * sm(.2, .8, f[i]); }), { srgb: false, aniso: 4 }); }
   T.net = wrap(net(files.net), { aniso });
   T.mesh = wrap(barrier(), { aniso });
   T.edge = wrap(softEdge(), { aniso: 2, srgb: false });

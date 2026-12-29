@@ -257,6 +257,18 @@ function heli(inside, seed) {
   return loopify(chans, sr, xf, 0.17, true);
 }
 
+// Baque das pás de perto (pá batendo no vórtice da anterior): estalo seco + onda de pressão grave. Mesma cadência de heliOut.
+function rotorSlap(seed) {
+  const sr = SRL, r = rng(seed), xf = 0.4, sec = 4 + xf, N = Math.round(sec * sr), bpf = 19.5, blade = [1, 0.84, 0.93], out = [];
+  for (let c = 0; c < 2; c++) {
+    const e = new Float32Array(N), x = new Float32Array(N), air = noise(sec, sr, r), d = c * 0.0011;
+    for (let k = -1; k < bpf * sec + 1; k++) { const t = k / bpf + d, a = blade[((k % 3) + 3) % 3] * (0.9 + 0.1 * Math.sin(TAU * k / 13)); pulse(e, sr, t, 7, 0.7 * a); pulse(e, sr, t + 0.0068, 1.5, -2.1 * a); pulse(e, sr, t + 0.0084, 3.4, 0.9 * a); }
+    mix(x, filt(e.slice(), sr, 'lp', 1500, 0.6), 1); mix(x, filt(filt(e.slice(), sr, 'lp', 95, 1.1), sr, 'hp', 34), 3.2); mix(x, filt(e.slice(), sr, 'bp', 240, 0.8), 0.9);
+    env(filt(filt(air, sr, 'bp', 900, 0.4), sr, 'hp', 260), (t) => { const p = (((t - d) * bpf) % 1 + 1) % 1; return 0.05 + Math.exp(-((p - 0.2) ** 2) / 0.006); }, sr); mix(x, air, 0.5); out.push(sat(x, 0.9));
+  }
+  return loopify(out, sr, xf, 0.2, true);
+}
+
 // ---------- freio, derrapagem, raspão ----------
 function brakeRub(seed) {
   const sr = SRL, r = rng(seed), xf = 0.3, sec = 3 + xf, x = noise(sec, sr, r), y = x.slice(), n = x.length, g = drift(n, sr, 26, r);
@@ -426,7 +438,7 @@ export const SURFACES = ['concrete', 'wood', 'metal', 'carpet', 'dirt', 'stone',
 export const RECIPES = [];
 const add = (name, sr, fn) => RECIPES.push({ name, sr, fn });
 add('uiTap', SR, () => beep('tap')); add('uiBack', SR, () => beep('back')); add('uiStart', SR, () => beep('start'));
-add('heliIn', SRL, () => heli(true, 11)); add('heliOut', SRL, () => heli(false, 12));
+add('heliIn', SRL, () => heli(true, 11)); add('heliOut', SRL, () => heli(false, 12)); add('rotorSlap', SRL, () => rotorSlap(13));
 add('windLow', SRL, () => windLow(21)); add('windHigh', SRL, () => windHigh(22)); add('whistle', SRL, () => windWhistle(23));
 ['inCalm', 'exCalm', 'inHard', 'exHard', 'gasp', 'huff'].forEach((k, i) => { for (let v = 0; v < 2; v++) add(k + v, SR, () => breath(k, 100 + i * 7 + v)); });
 add('heart', SR, heart);

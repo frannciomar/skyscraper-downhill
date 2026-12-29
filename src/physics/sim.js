@@ -1,5 +1,5 @@
 // Simulador da pilotagem: 120 passos/s, sem DOM (roda em node). A bike vive em (s, lat) na pista e em y livre no ar.
-import { Ground, speedProfile, flight, pedalAccel, resist, clamp, TUNE, G, FRONT, REAR, stairCount, WHEELBASE } from './dynamics.js';
+import { Ground, speedProfile, flight, pedalAccel, resist, clamp, TUNE, G, FRONT, REAR, stairCount, WHEELBASE, obstacleLat, freeLat } from './dynamics.js';
 import { respawnSpeed } from './validate.js';
 
 const ROUGH = { concrete: 0.14, wood: 0.34, metal: 0.28, carpet: 0.05, dirt: 0.55, stone: 0.65, sand: 0.45 };
@@ -15,7 +15,7 @@ export function createSim({ track, world = {}, bus = { emit() {} }, store = null
   const node = {}, L = track.length;
   const fin = S.find((c) => c.tag === 'finish');
   const finishS = fin ? fin.s0 : L - Math.min(25, L * 0.3);
-  const bestKey = 'best:' + (track.id || 'burj');
+  const bestKey = 'best:' + (track.id || 'burj'), OBS = track.obstacles || [];
 
   const state = {
     mode: 'menu', s: 0, lat: 0, speed: 0, pos: { x: 0, y: 0, z: 0 }, heading: 0, steer: 0, lean: 0, pitch: 0,
@@ -29,11 +29,11 @@ export function createSim({ track, world = {}, bus = { emit() {} }, store = null
 
   let psi, v, y, comp, compV, offT, grace, popT, popPow, lastX, lastY, airPlan, scrapeT, scraping, steerIn,
     refX, refY, rateX, rateY, want, trickLock, done, mercy,
-    cpDone, falls, failStreak, failCp, crash, held, drop, lastStep, bumpCell, lastSec;
+    cpDone, falls, failStreak, failCp, crash, held, drop, lastStep, bumpCell, lastSec, oi, touch;
 
   function clear() {
     psi = 0; v = 0; y = 0; comp = 0.25; compV = 0; offT = 0; grace = 1.2; popT = 0; popPow = 0; lastX = lastY = 0;
-    airPlan = null; scrapeT = 0; scraping = 0; steerIn = 1; crash = null; lastStep = null; bumpCell = -1; lastSec = -1;
+    airPlan = null; scrapeT = 0; scraping = 0; steerIn = 1; crash = null; lastStep = null; bumpCell = -1; lastSec = -1; oi = 0; touch = null;
     refX = refY = rateX = rateY = 0; want = ''; trickLock = false; done = [];
     Object.assign(trick, { name: '', dir: 1, amount: 0, spin: 0 });
     Object.assign(state, { lat: 0, steer: 0, lean: 0, pitch: 0, airborne: false, airTime: 0, airLeft: 0, vy: 0, impact: 0, crouch: 0, yawRate: 0,
@@ -158,6 +158,7 @@ export function createSim({ track, world = {}, bus = { emit() {} }, store = null
 
     if (state.airborne) air(dt, inp, ix, iy, help); else roll(dt, inp, sec, ground.slope(state.s), help, ending);
     if (state.mode === 'crash') return;
+    if (OBS.length && !ending) { obstacles(dt); if (state.mode === 'crash') return; }
     springs(dt, state.airborne ? -1 : 0);
     place(); progress(ending);
   }
@@ -183,7 +184,9 @@ export function createSim({ track, world = {}, bus = { emit() {} }, store = null
     const half = (sec.width || 4) / 2, go = clamp(vh / 4, 0, 1);
     const hA = halfAhead(s, clamp(vh * 0.9, 3, 14)), door = hA < half - 0.15; // vai estreitar: funil forte
     const out = Math.abs(state.lat) - Math.max(0.25, hA - TUNE.halfBody - (door ? 0.35 : 0.2));
-    const line = clamp(kap * 3.5, -0.4, 0.4), idle = 1 - 0.75 * Math.abs(state.steer);
+    let line = clamp(kap * 3.5, -0.4, 0.4); const ob = nextObstacle(s, vh * 1.1 + 2);
+    if (ob) { const f = freeLat(ob, half, state.lat, state.time); if (f === f) line = f; } // perto de um obstáculo a "linha boa" é a passagem livre, não o meio
+    const idle = 1 - 0.75 * Math.abs(state.steer);
     let yaw = state.steer * Math.min(1.75, TUNE.gripLat / Math.max(vh, 1)) * (inp.down ? 1 : 1.12) * go;
     yaw += vh * kap * (TUNE.follow + 0.3 * help) - psi * TUNE.straighten * go;
     yaw -= (state.lat - line) * (TUNE.attract + 0.3 * help) * idle * go;
@@ -198,6 +201,9 @@ export function createSim({ track, world = {}, bus = { emit() {} }, store = null
     side(dt, half, sec, vh);
     if (state.mode === 'crash') return;
 
+    if (popT > 0 && jump === null && sec.type !== 'stairs' && sec.type !== 'landing' && v > 3 && !(S[i0 + 1]?.type === 'ramp' && sec.s1 - s < vh * 0.3)) { // pulo no plano
+      popT = 0; state.s = Math.max(ns, s); hop(slope); return;
+    }
     state.s = Math.max(ns, s); if (state.s >= L - 1) v = 0;
     const i1 = ground.index(state.s);
     if (i1 !== i0) { // mudou de trecho: vão, crista ou compressão
@@ -219,8 +225,8 @@ export function createSim({ track, world = {}, bus = { emit() {} }, store = null
   function side(dt, half, sec, vh) {
     const sg = Math.sign(state.lat) || 1, al = Math.abs(state.lat), vl = vh * Math.sin(psi) * sg;
     scraping = Math.max(0, scraping - dt); scrapeT = Math.max(0, scrapeT - dt * 0.5);
-    if (sec.walls) {
-      const lim = half - TUNE.halfBody;
+    if (sec.walls || sec.fence) { // parede/guarda-corpo colado na pista, ou cerca um palmo para fora da faixa
+      const lim = sec.walls ? half - TUNE.halfBody : half + 0.12;
       if (al <= lim) return;
       if (vl > 4.2 || al - lim > 0.5) return fall('wall', false, sg);   // de frente, ou no batente do vão de porta
       if (scraping <= 0) bus.emit('scrape', { side: sg });
@@ -285,6 +291,44 @@ export function createSim({ track, world = {}, bus = { emit() {} }, store = null
     popT = popPow = 0; compV -= 4; state.braking = false;
     refX = lastX; refY = lastY; want = ''; trickLock = false; done = [];
     bus.emit('takeoff', { speed: v, airTime: airPlan.t, gap: gi !== null });
+  }
+
+  function hop(slope) {
+    const vh = v / Math.sqrt(1 + slope * slope), up = TUNE.hop * clamp(0.55 + popPow * 0.55, 0.7, 1);
+    y = ground.h(state.s); state.vy = vh * slope + up; state.vh = vh; popPow = 0;
+    airPlan = { t: 2 * up / G, start: state.pitch + 0.12, slope }; state.airborne = true; state.airTime = 0; state.airLeft = airPlan.t; state.overVoid = false;
+    compV -= 5; state.braking = false; refX = lastX; refY = lastY; want = ''; trickLock = false; done = [];
+    bus.emit('takeoff', { speed: v, airTime: airPlan.t, gap: false, hop: true });
+  }
+
+  // ---------- obstáculos ----------
+  // primeiro obstáculo cujo fim ainda não ficou para trás, até `d` metros à frente
+  function nextObstacle(s, d) {
+    while (oi > 0 && OBS[oi - 1].s1 > s - REAR) oi--;
+    while (oi < OBS.length && OBS[oi].s1 <= s - REAR) oi++;
+    const o = OBS[oi]; return o && o.s0 < s + d ? o : null;
+  }
+  function obstacles(dt) {
+    const s = state.s; nextObstacle(s, 0);
+    let any = null;
+    for (let k = oi; k < OBS.length && OBS[k].s0 < s + 2; k++) {
+      const o = OBS[k], nose = s + FRONT + 0.28, tail = s - REAR - 0.2; if (nose < o.s0 || tail > o.s1) continue;
+      const lat = obstacleLat(o, state.time), sg = Math.sign(state.lat - lat) || 1, over = o.w / 2 + TUNE.halfHit - Math.abs(state.lat - lat); if (!o.full && over <= 0) continue;
+      if (state.airborne && y - ground.h(clamp(o.s, 0, L)) > o.h + (o.y || 0) - 0.06) continue;       // passou por cima
+      any = o; if (touch === o) { if (!o.full && o.h > 0.5) { state.lat += sg * Math.min(over, 3 * dt); } continue; }
+      touch = o; const vh = state.vh, fresh = nose - o.s0 < Math.max(0.5, vh * dt * 2 + 0.3);
+      if (o.h <= 0.3) { // viga no chão: a bike passa por cima aos trancos; rápido demais, vira
+        bus.emit('bump', { strength: 1 }); compV += 12; state.impact = 1;
+        if (vh > 12.5) return fall('wall', false, sg, o);
+        v *= 0.52; state.vh *= 0.52; continue;
+      }
+      if (!o.full && (over < TUNE.graze || !fresh) && !o.move) { // raspão: empurra para fora e rouba velocidade
+        state.lat += sg * over; if (psi * sg < 0) psi *= -0.3; v = Math.max(0, v * 0.86); compV += 2.5; state.impact = Math.max(state.impact, 0.3);
+        bus.emit('scrape', { side: -sg }); continue;
+      }
+      return fall('wall', false, sg, o);
+    }
+    if (!any) touch = null;
   }
 
   // Manobras. O gesto conta a partir da posição do dedo na decolagem; voltar ao centro recolhe a pose.
@@ -371,11 +415,12 @@ export function createSim({ track, world = {}, bus = { emit() {} }, store = null
   }
 
   // ---------- queda ----------
-  function fall(reason, voided, sg) {
+  function fall(reason, voided, sg, obstacle = null) {
     const hd = state.heading, vh = state.vh;
     crash = { t: 0, voided, sg: sg || (hash(state.s) > 0.5 ? 1 : -1), vh, vy: state.airborne ? state.vy : 0, len: voided ? 1.7 : 1.5,
       dx: Math.sin(hd), dz: -Math.cos(hd), hit: false, roll: 0, spin: 0, reason };
-    if (reason === 'wall') { crash.vh *= 0.45; crash.sg = -crash.sg; }
+    if (obstacle) { crash.stop = Math.max(state.s, obstacle.s0 - FRONT * 0.6); crash.vh *= 0.5; } // a bike para no obstáculo, o corpo segue
+    else if (reason === 'wall') { crash.vh *= 0.45; crash.sg = -crash.sg; }
     if (reason === 'edge') { crash.dx += Math.cos(hd) * sg * 0.18; crash.dz += Math.sin(hd) * sg * 0.18; }
     falls++;
     const cp = track.checkpointBefore(state.s);
@@ -384,7 +429,7 @@ export function createSim({ track, world = {}, bus = { emit() {} }, store = null
     Object.assign(state, { mode: 'crash', crashReason: reason, crashTime: 0, pedaling: false, braking: false, airborne: voided, overVoid: voided, airLeft: 0,
       impact: reason === 'edge' ? 0.35 : reason === 'short' ? state.impact : 1 });
     if (!voided) compV += 14;
-    bus.emit('crash', { reason, void: voided });
+    bus.emit('crash', { reason, void: voided, obstacle: obstacle?.kind || null });
   }
   function stepCrash(dt) {
     const c = crash, s = state.s; c.t += dt; state.crashTime = c.t;
@@ -404,7 +449,7 @@ export function createSim({ track, world = {}, bus = { emit() {} }, store = null
     } else { // tomba e desliza: 50 -> 10 km/h em ~0,5 s
       c.vh = Math.max(0, c.vh - (c.vh > 3 ? 21 : 6) * dt);
       const ns = Math.min(L - 1, s + c.vh * dt);
-      if (!ground.isGap(ns)) state.s = ns; else c.vh = 0;
+      if (!ground.isGap(ns) && !(c.stop !== undefined && ns > c.stop)) state.s = ns; else c.vh = 0;
       const half = (ground.section(state.s).width || 4) / 2 - TUNE.halfBody;
       const lat = clamp(state.lat + c.sg * c.vh * 0.08 * dt, -half, half); state.lat += clamp(lat - state.lat, -4 * dt, 4 * dt);
       c.roll = Math.min(1, c.roll + dt / 0.42);

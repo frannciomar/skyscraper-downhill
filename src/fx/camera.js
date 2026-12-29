@@ -35,12 +35,13 @@ export function createCameraRig({ camera, track, rig, bus }) {
   let snap = true, time = 0, menuT = 0, menuOn = false, shake = 0, rough = 0, airK = 0, crash = null;
   let dip = 0, dipV = 0;                 // mergulho no pouso (mola com um rebote pequeno)
   let headY = 0, headV = 0;              // altura filtrada: apaga degraus, não atrasa em ladeira
+  let dropT = 0, fell = false, kick = 0, kickV = 0, punch = 0, gust = 0;   // saída pela porta, tranco lateral e abertura da lente no pouso
   const last = new THREE.Vector3(), vel = new THREE.Vector3(), pos = new THREE.Vector3(), tmp = new THREE.Vector3();
   const ridePos = new THREE.Vector3(), rideQ = new THREE.Quaternion(), menuPos = new THREE.Vector3(), menuQ = new THREE.Quaternion();
   const prevQ = new THREE.Quaternion(), dq = new THREE.Quaternion(), eul = new THREE.Euler(0, 0, 0, 'YXZ'), mq = new THREE.Quaternion();
   const a = {}, b = {};
 
-  bus?.on('land', (d) => { const k = clamp(ok(d?.strength, 0.5), 0.12, 1); dipV -= 3.6 * k; shake = Math.max(shake, k); });
+  bus?.on('land', (d) => { const k = clamp(ok(d?.strength, 0.5), 0.12, 1); dipV -= 3.9 * k; shake = Math.max(shake, k); kickV += (Math.random() < 0.5 ? -1 : 1) * 0.55 * k * k; punch = Math.max(punch, k); });
   bus?.on('step', (d) => { shake = Math.max(shake, 0.10 + 0.12 * clamp(ok(d?.strength, 0.5), 0, 1)); });
   bus?.on('bump', (d) => { const k = clamp(ok(d?.strength, 0.5), 0, 1); shake = Math.max(shake, 0.3 * k); dipV -= 0.5 * k; });
   bus?.on('scrape', () => { shake = Math.max(shake, 0.22); });
@@ -146,6 +147,8 @@ export function createCameraRig({ camera, track, rig, bus }) {
       const off = clamp(headY - pos.y, -0.13, 0.13);
       if (headY - pos.y !== off) { headY = pos.y + off; headV = damp(headV, vel.y, 12, dt); }
     }
+    if (snap) kick = kickV = punch = gust = 0; kickV += (-190 * kick - 11 * kickV) * dt; kick += kickV * dt; punch *= Math.exp(-7 * dt);
+    gust = damp(gust, air ? smooth(6, 22, Math.hypot(hs, ok(s.vy, vel.y))) * smooth(0.15, 0.8, ok(s.airTime)) : 0, 6, dt);   // ar batendo no capacete em queda rápida
     { const w = 13.5, z = 0.5; dipV += (-w * w * dip - 2 * z * w * dipV) * dt; dip = clamp(dip + dipV * dt, -0.21, 0.05); }
 
     // --- para onde o piloto olha
@@ -181,6 +184,13 @@ export function createCameraRig({ camera, track, rig, bus }) {
       else if (s.trick.name === 'tabletop') { tu = 0.08; tb = 0.06; tl = -0.22 * D; tp = -2; tr = -13 * D; }
       tb *= A; tu *= A; tl *= A; tp *= A * RAD; tr *= A * RAD;
     }
+    // saída do helicóptero: abaixa e recua para tomar impulso, joga o peso para a frente, solta o corpo no vazio
+    if (mode === 'drop') {
+      dropT += dt; const fall = s.dropPhase === 'fall';
+      if (fall && !fell) { fell = true; shake = Math.max(shake, 0.42); dipV += 0.55; kickV += 0.16; }
+      if (!fall) { const load = smooth(0, 0.28, dropT) * (1 - smooth(0.34, 0.75, dropT)); tb += 0.10 * load - 0.05 * smooth(0.45, 0.95, dropT); tu -= 0.10 * load; tp += 3.5 * RAD * load; }
+      else { const k = smooth(0, 0.35, ok(s.airTime)); tu += 0.07 * k; tb += 0.07 * k; }
+    } else { dropT = 0; fell = false; }
     if (snap) { tBack.set(0); tUp.set(0); tLat.set(0); tPitch.set(0); tRoll.set(0); }
     else { tBack.to(tb, dt); tUp.to(tu, dt); tLat.to(tl, dt); tPitch.to(tp, dt); tRoll.to(tr, dt); }
     const leanT = clamp(ok(s.lean), -0.8, 0.8);
@@ -199,9 +209,9 @@ export function createCameraRig({ camera, track, rig, bus }) {
     // --- tremor residual da estabilização: 1–4 Hz + um pouco de 6–12 Hz; zero no ar
     const live = moving ? smooth(1, 9, hs) * (1 - airK) : 0, amp = live * (0.0016 + 0.0036 * rough);
     const breath = Math.sin(time * 1.9) * 0.0022 * (1 - live);
-    const jx = noise(time * 3.1, 3) * amp + noise(time * 9.3, 4) * amp * 0.35 + noise(time * 23, 5) * shake * shake * 0.016 + breath;
-    const jy = noise(time * 2.4, 6) * amp * 0.75 + noise(time * 8.1, 7) * amp * 0.2 + noise(time * 19, 8) * shake * shake * 0.007 + noise(time * 0.35, 9) * 0.004 * (1 - live);
-    const jz = noise(time * 1.9, 10) * amp * 0.8;
+    const jx = noise(time * 3.1, 3) * amp + noise(time * 9.3, 4) * amp * 0.35 + noise(time * 23, 5) * shake * shake * 0.016 + breath + noise(time * 7.3, 31) * gust * 0.0055 + noise(time * 17, 32) * gust * 0.0016;
+    const jy = noise(time * 2.4, 6) * amp * 0.75 + noise(time * 8.1, 7) * amp * 0.2 + noise(time * 19, 8) * shake * shake * 0.007 + noise(time * 0.35, 9) * 0.004 * (1 - live) + noise(time * 6.1, 33) * gust * 0.0045;
+    const jz = noise(time * 1.9, 10) * amp * 0.8 + noise(time * 5.2, 34) * gust * 0.0075 + kick;
 
     // --- posição do olho (tronco acompanha a bike; do guidão para cima, só a inclinação da cabeça)
     const L = lean.x, R = -roll.x, bh = BIKE.handlebar[1], arm = BIKE.eye[1] - bh, P = clamp(bikePitch.x, -0.9, 0.9) * 0.6, eh = BIKE.eye[1], ez = BIKE.eye[2];
@@ -214,7 +224,7 @@ export function createCameraRig({ camera, track, rig, bus }) {
     menuT = clamp(menuT + (menuOn ? dt / 0.95 : -dt / 0.7), 0, 1);
     const k = menuT * menuT * menuT * (menuT * (menuT * 6 - 15) + 10);
     fx.tumble = 0;
-    let f = fov.x;
+    let f = fov.x + 3.2 * punch;
     if (mode === 'crash' && crash) updateCrash(dt);
     else {
       if (mode !== 'crash') crash = null;

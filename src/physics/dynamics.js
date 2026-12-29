@@ -20,6 +20,8 @@ export const TUNE = {
   halfBody: 0.34,
   trickMinAir: 0.7,      // voo previsto mais curto que isto ignora manobras (s)
   trickCrash: 0.6,       // pose mais aberta que isto no pouso derruba
+  hop: 3.35,             // impulso vertical do pulo no plano (m/s): ~0,57 m de altura
+  halfHit: 0.27, graze: 0.17, // meia-largura da bike contra obstáculos; sobreposição que ainda é só um raspão
   crestHop: 4.5,         // quebra de inclinação (m/s) que faz a bike decolar sem vão
 };
 const WB_F = -BIKE.frontWheel[2], WB_R = BIKE.rearWheel[2], WR = BIKE.wheelR;
@@ -82,6 +84,17 @@ function secSlope(c, t) {
   if (c.type === 'ramp') return (2 * r * t - d) / L;
   if (c.type === 'landing') return -2 * d * (1 - t) / L;
   return -d / L;
+}
+
+// Obstáculos: lista ordenada em track.obstacles [{ s, s0, s1, lat, w, h, y, move, full }] (ver README).
+export const obstacleLat = (o, time) => o.move ? o.lat + o.move.amp * Math.sin(6.28318 * time / o.move.T + (o.move.ph || 0)) : o.lat;
+// Lateral mais próxima de `lat` em que a bike passa pelo obstáculo sem encostar (NaN = não há: tem de saltar).
+export function freeLat(o, half, lat, time, room = 0.12) {
+  if (o.full) return NaN;
+  const c = obstacleLat(o, time), r = o.w / 2 + TUNE.halfHit + room, lim = half - TUNE.halfBody, L = c - r, R = c + r;
+  if (lat <= L || lat >= R) return lat;
+  const okL = L >= -lim, okR = R <= lim; if (!okL && !okR) return NaN;
+  return !okR || (okL && lat - L <= R - lat) ? L : R;
 }
 
 export const clamp = (x, a, b) => x < a ? a : x > b ? b : x;

@@ -4,10 +4,14 @@ const BASE = new URL('../../assets/models/', import.meta.url);
 const binP = fetch(new URL('rig.bin', BASE)).then((r) => { if (!r.ok) throw new Error('rig.bin ' + r.status); return r.arrayBuffer(); });
 binP.catch(() => {});
 
-export async function loadMeshes(THREE) {
-  const buf = await binP, dv = new DataView(buf), n = dv.getUint32(0, true);
+export const loadMeshes = (THREE) => binP.then((b) => parse(THREE, b));
+export const loadBin = (THREE, url) => fetch(url).then((r) => { if (!r.ok) throw new Error(url + ' ' + r.status); return r.arrayBuffer(); }).then((b) => parse(THREE, b));
+
+function parse(THREE, buf) {
+  const dv = new DataView(buf), n = dv.getUint32(0, true);
   const head = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n))), o0 = 4 + n, out = {};
   for (const [k, h] of Object.entries(head)) {
+    if (!h.n) { out[k] = h; continue; }        // informações soltas
     const g = new THREE.BufferGeometry(), q = new Uint16Array(buf, o0 + h.p, h.n * 4), p = new Float32Array(h.n * 3);
     for (let i = 0; i < h.n; i++) for (let a = 0; a < 3; a++) p[i * 3 + a] = h.min[a] + (q[i * 4 + a] / 65535) * h.size[a];
     g.setAttribute('position', new THREE.BufferAttribute(p, 3));
@@ -17,9 +21,10 @@ export async function loadMeshes(THREE) {
       g.setAttribute('aC', new THREE.BufferAttribute(new Uint8Array(buf, o0 + h.c, h.n * 4), 4, true));
       g.setAttribute('aM', new THREE.BufferAttribute(new Uint8Array(buf, o0 + h.m, h.n * 4), 4, true));
     }
+    if ('l' in h) g.setAttribute('aL', new THREE.BufferAttribute(new Uint8Array(buf, o0 + h.l, h.n * 4), 4, true));
     if ('w' in h) {
       const ix = new Uint8Array(h.n * 4); for (let i = 0; i < ix.length; i++) ix[i] = i & 3;
-      g.setAttribute('skinIndex', new THREE.BufferAttribute(ix, 4));
+      g.setAttribute('skinIndex', new THREE.BufferAttribute('wi' in h ? new Uint8Array(buf, o0 + h.wi, h.n * 4) : ix, 4));
       g.setAttribute('skinWeight', new THREE.BufferAttribute(new Uint8Array(buf, o0 + h.w, h.n * 4), 4, true));
     }
     g.setIndex(new THREE.BufferAttribute(h.b === 2 ? new Uint16Array(buf, o0 + h.ix, h.i) : new Uint32Array(buf, o0 + h.ix, h.i), 1));
@@ -72,9 +77,20 @@ function environment(THREE, renderer, sunDir) {
   const pm = new THREE.PMREMGenerator(renderer), t = pm.fromScene(sc, 0.01).texture; pm.dispose(); return t;
 }
 
-export function createMaterials({ THREE, renderer, sunDir }) {
+// Dentro do helicóptero: a luz vem das portas (cubo assado) e o sol só entra pelo vão, cortado pelas pás.
+const CABV = ['uniform mat4 uCabInv; varying vec3 vCw;\n', '#include <project_vertex>\n vCw=(uCabInv*modelMatrix*vec4(transformed,1.)).xyz;'];
+const CABF = `
+    if(uCab>0.){ vec3 nL=normalize(mat3(uCabInv)*inverseTransformDirection(normal,viewMatrix)), rL=normalize(mat3(uCabInv)*inverseTransformDirection(reflect(-normalize(vViewPosition),normal),viewMatrix)), n2=nL*nL;
+      vec3 E=(nL.x>0.?uCube[0]:uCube[1])*n2.x+(nL.y>0.?uCube[2]:uCube[3])*n2.y+(nL.z>0.?uCube[4]:uCube[5])*n2.z; E*=1.+.55*smoothstep(-.4,-1.9,vCw.z);
+      float S=portal(vCw); vec3 dc=diffuseColor.rgb*(1.-metalnessFactor)*.31831, sun=vec3(5.,4.55,3.85)*S*mix(.45,1.,smoothstep(.15,.75,rAO));
+      float sp=pow(max(dot(rL,uSunL),0.),mix(180.,14.,roughnessFactor))*mix(1.2,.10,roughnessFactor);
+      reflectedLight.indirectDiffuse=mix(reflectedLight.indirectDiffuse,dc*E*rAO,uCab); reflectedLight.directDiffuse=mix(reflectedLight.directDiffuse,dc*sun*max(dot(nL,uSunL),0.),uCab);
+      reflectedLight.indirectSpecular*=mix(1.,mix(.06,.75,smoothstep(.35,.85,abs(rL.z))*smoothstep(-.75,-.1,rL.y)),uCab); reflectedLight.directSpecular=mix(reflectedLight.directSpecular,sun*sp*mix(vec3(.04),diffuseColor.rgb,metalnessFactor),uCab); }`;
+
+export function createMaterials({ THREE, renderer, sunDir, cab, SUNLIGHT }) {
+  const useCab = (sh) => { if (!cab) return; Object.assign(sh.uniforms, cab); sh.vertexShader = CABV[0] + sh.vertexShader.replace('#include <project_vertex>', CABV[1]); sh.fragmentShader = `varying vec3 vCw; uniform float uCab; uniform mat4 uCabInv; uniform vec3 uCube[6];\n${SUNLIGHT}\n` + sh.fragmentShader; }, CF = cab ? CABF : '';
   const env = environment(THREE, renderer, sunDir), uAccent = { value: new THREE.Color(1, 0.3, 0.05) }, uAccent2 = { value: new THREE.Color(1, 1, 1) };
-  const uShade = { value: 1 }, uGrime = { value: grime(THREE) }, L = new THREE.TextureLoader(), list = [];
+  const uWind = { value: new THREE.Vector2() }, uShade = { value: 1 }, uGrime = { value: grime(THREE) }, L = new THREE.TextureLoader(), list = [];
   const tex = (f) => { const t = L.load(new URL(f, BASE).href); t.anisotropy = 4; return t; };
   const AOFRAG = `
     reflectedLight.directDiffuse *= uShade; reflectedLight.directSpecular *= uShade;
@@ -97,7 +113,8 @@ export function createMaterials({ THREE, renderer, sunDir }) {
           diffuseColor.rgb=cB;`)
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=clamp(vM.g+(g2.r-.5)*.22+dust*.22-scr*.1,.08,1.);')
         .replace('#include <metalnessmap_fragment>', 'float metalnessFactor=met*(1.-dust*.4);')
-        .replace('#include <aomap_fragment>', AOFRAG);
+        .replace('#include <aomap_fragment>', AOFRAG + CF);
+      useCab(sh);
     };
     m.customProgramCacheKey = () => 'sed-bike'; list.push(m); return m;
   }
@@ -105,15 +122,23 @@ export function createMaterials({ THREE, renderer, sunDir }) {
     const m = new THREE.MeshStandardMaterial({ envMap: env, metalness: 0, roughness: 1, map: tex(name + '_c.jpg'), normalMap: tex(name + '_n.jpg'), roughnessMap: tex(name + '_m.jpg'), ...opt });
     m.onBeforeCompile = (sh) => {
       sh.uniforms.uAccent = uAccent; sh.uniforms.uShade = uShade;
+      if (name === 'cloth') { // tecido batendo no vento: onda curta que corre para trás, com a normal junto
+        sh.uniforms.uWind = uWind;
+        sh.vertexShader = `uniform vec2 uWind; vec4 flap(vec3 p){ float a=p.z*58.+p.x*31.-uWind.y*47., b=p.z*23.-p.y*44.-uWind.y*29.; float g=.55+.45*sin(p.y*9.+p.x*7.-uWind.y*6.1);
+          return vec4((vec3(31.,0.,58.)*cos(a)*.55+vec3(0.,-44.,23.)*cos(b)*.45)*g,(sin(a)*.55+sin(b)*.45)*g)*uWind.x; }\n` + sh.vertexShader
+          .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n vec4 fl=flap(position); objectNormal=normalize(objectNormal-(fl.xyz-objectNormal*dot(fl.xyz,objectNormal)));')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\n transformed+=normal*fl.w;');
+      }
       sh.fragmentShader = 'uniform vec3 uAccent; uniform float uShade; float rAO; vec3 rM;\n' + sh.fragmentShader
         .replace('#include <map_fragment>', `
           vec3 cB=texture2D(map,vMapUv).rgb; cB*=cB*1.2; rM=texture2D(roughnessMap,vRoughnessMapUv).rgb; rAO=rM.r;
           float lum=clamp(dot(cB,vec3(.333))/.86,0.,1.2); cB=mix(cB,uAccent*lum,smoothstep(.06,.4,rM.b)); diffuseColor.rgb=cB;`)
         // penugem do tecido: brilho suave nas bordas
         .replace('#include <aomap_fragment>', AOFRAG + `
-          float fz=pow(1.-saturate(dot(normal,normalize(vViewPosition))),3.)*step(.65,rM.g); reflectedLight.indirectDiffuse*=1.+fz*1.6;`);
+          float fz=pow(1.-saturate(dot(normal,normalize(vViewPosition))),3.)*step(.65,rM.g); reflectedLight.indirectDiffuse*=1.+fz*1.6;` + CF);
+      useCab(sh);
     };
-    m.customProgramCacheKey = () => 'sed-pano'; list.push(m); return m;
+    m.customProgramCacheKey = () => 'sed-pano' + (name === 'cloth'); list.push(m); return m;
   }
-  return { bike, cloth, setAccent(a) { uAccent.value.set(a); }, setEnv(k, shade) { uShade.value = shade; for (const m of list) m.envMapIntensity = k; } };
+  return { bike, cloth, setWind(k, t) { uWind.value.set(k * .0024, t % 1000); }, setAccent(a) { uAccent.value.set(a); }, setEnv(k, shade) { uShade.value = shade; for (const m of list) m.envMapIntensity = k; } };
 }

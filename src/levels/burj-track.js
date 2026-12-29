@@ -1,10 +1,21 @@
-// Traçado da fase 1 (Burj Khalifa em obra): trechos, saltos calculados por balística e o "tubo"
-// de espaço livre que nenhuma geometria sólida pode invadir.
+// Traçado da fase 1 (torre em obra): uma descida em espiral, do heliponto (605 m) até o chão. Aqui ficam os trechos, os saltos
+// calculados por balística, os obstáculos e o "tubo" de espaço livre que nenhuma geometria sólida pode invadir.
 import { Track, STEP } from '../track/track.js';
 import { G } from '../core/config.js';
 
 export const START_Y = 605;
 export const FLOOR = 4;              // pé-direito de piso a piso
+export const TRACK_ID = 'burj-3';    // muda quando o traçado muda: é a chave do recorde salvo
+
+// Obstáculos: largura (atravessada à pista) x profundidade x altura. A mesma medida serve para a colisão e para o desenho.
+export const OBST = {
+  blocks: { w: 1.24, d: 1.1, h: 1.35 }, bags: { w: 1.24, d: 1.14, h: .9 }, drum: { w: .62, d: .62, h: .9 }, drums: { w: 1.3, d: .66, h: .9 }, reel: { w: .72, d: 1, h: 1 },
+  gen: { w: 1.14, d: 2.05, h: 1.18 }, jersey: { w: 1.6, d: .42, h: .86 }, crate: { w: 1.02, d: .84, h: .64 }, column: { w: .72, d: .72, h: 3.7 }, post: { w: .2, d: .2, h: 3.7 },
+  lumber: { w: 1.12, d: 1.5, h: .4 },           // dá para saltar
+  log: { w: 0, d: .26, h: .24 },                // viga deitada de ponta a ponta: saltar (w = largura do trecho)
+  swing: { w: 1.1, d: 1.1, h: 1.35, y: .32 },   // caçamba pendurada no guindaste, balançando
+};
+export const HOPPABLE = .5;          // até esta altura o pulo passa por cima
 
 // Um salto = rampa + vão + pouso. `total` é o desnível entre o piso de saída e o de chegada.
 // `margin` é a folga vertical (m) com que o arco na velocidade de projeto passa sobre a borda do pouso.
@@ -17,116 +28,397 @@ function jump({ v, len, rise, gap, total, land, margin = 0.75, ...o }) {
   const base = { width: o.width || 4, zone: o.zone || 'outside', block: o.block, tag: o.tag };
   return [
     { ...base, type: 'ramp', length: len, rise, surface: o.rampSurface || 'wood', checkpoint: false },
-    { ...base, type: 'gap', length: gap, drop: gapDrop, speed: v, zone: o.gapZone || base.zone, surface: 'wood' },
+    { ...base, type: 'gap', length: gap, drop: gapDrop, speed: v, zone: o.gapZone || base.zone, surface: 'wood', press: o.press },
     { ...base, type: 'landing', length: land, drop: landDrop, surface: o.landSurface || 'wood', width: (o.landWidth || base.width + 1), block: o.landBlock || base.block, zone: o.landZone || base.zone },
   ];
 }
+// Helicóptero invertido: rampa + vão + barriga (chão plano solto no ar, sem geometria aqui: quem desenha é o helicóptero) + vão + pouso.
+function flip({ v, len, rise, gap, margin, belly, v2, gap2, margin2, total, land, ...o }) {
+  const slope = 2 * rise / len, arc = (w, m, L) => G * L * L * (1 + m * m) / (2 * w * w) - m * L;
+  const d1 = +(margin + arc(v, slope, gap)).toFixed(3), d2 = +(margin2 + arc(v2, 0, gap2)).toFixed(3), base = { width: o.width, zone: 'sky', block: o.block, surface: 'wood', press: 1 };
+  return [
+    { ...base, type: 'ramp', length: len, rise, tag: 'flip-ida' },
+    { ...base, type: 'gap', length: gap, drop: d1, speed: v, tag: 'flip-ida' },
+    { ...base, type: 'straight', length: belly, width: 2.6, surface: 'metal', tag: 'heli-flip', deck: 1 },
+    { ...base, type: 'gap', length: gap2, drop: d2, speed: v2, tag: 'flip-volta' },
+    { ...base, type: 'landing', length: land, drop: +(total + rise - d1 - d2).toFixed(3), width: o.landWidth, block: o.landBlock, tag: 'flip-volta' },
+  ];
+}
+export const bare = (c) => c.type === 'gap' || c.tag === 'heli-flip';   // trechos sem nenhuma geometria do cenário
 const S = (length, o = {}) => ({ type: 'straight', length, ...o });
 const T = (angle, radius, o = {}) => ({ type: 'turn', angle, radius, ...o });
 const E = (o = {}) => ({ type: 'stairs', length: 12, drop: 4, surface: 'concrete', width: 3.4, ...o });
+const D = (length, drop, o = {}) => ({ type: 'straight', length, drop, surface: 'wood', width: 3.4, ...o });   // tablado inclinado
+const R4 = (o) => jump({ v: 10, len: 3.5, rise: .4, gap: 7, total: 4, land: 9, width: 3.6, margin: .6, ...o });   // um andar pelo shaft
+const R8 = (o) => jump({ v: 11.5, len: 4.5, rise: .7, gap: 13, total: 8, land: 18, width: 3.8, ...o });           // dois andares
+const HOP = (o) => jump({ v: 9.5, len: 2.6, rise: .45, gap: 4.4, total: 0, land: 4.5, width: 3.4, margin: .3, ...o }); // vala no mesmo piso
 const on = (block, zone, list) => list.flat().map((c) => ({ ...c, block: c.block || block, zone: c.zone || zone }));
 
-export function sections() {
-  return [
-    // ---- laje do topo (ala norte), a céu aberto
-    ...on('roof', 'sky', [
+// ---------------------------------------------------------------- etapas (cada uma é construída e descartada por inteiro)
+// Campos de cenário usados pela geometria: obs [[distância, lateral, tipo, giro?]], wm = parede ('wall' | 'block'), doors [[fração, esq, dir, material]],
+// shore = floresta de escoras, dark = luminárias apagadas, lamp = refletor na saída, gate = pórtico com a marca, spray = marca pintada no chão.
+export const STAGES = [
+  // 0. laje do topo e torre A: 605 -> 584
+  { name: 'topo', list: () => [
+    ...on('T', 'sky', [
       S(12, { surface: 'wood', width: 5, tag: 'plataforma' }),
       { type: 'landing', length: 24, drop: 5, surface: 'wood', width: 5, tag: 'rolagem' },
-      S(10, { width: 5 }),
-      T(28, 18, { width: 4.5 }), T(-28, 18, { width: 4.5 }),
-      S(6, { width: 4.5 }),
-      jump({ v: 10.5, len: 4.5, rise: 0.6, gap: 8.5, total: 4, land: 10, width: 4, zone: 'sky', tag: 'topo' }),
-      S(10, { width: 4.5 }),
-      T(90, 10, { width: 4.5 }),
-      S(5, { width: 4, checkpoint: true }),
-      E({ tag: 'boca', width: 3.4 }),
+      S(10, { width: 4.6, gate: 'logoOrange', spray: 1 }),
+      T(28, 18, { width: 4.2 }), T(-28, 18, { width: 4.2 }),
+      S(6, { width: 4 }),
+      jump({ v: 10.5, len: 4.5, rise: .6, gap: 8.5, total: 4, land: 10, width: 3.6, zone: 'sky', landBlock: 'A', tag: 'topo' }),
     ]),
-    // ---- torre A, por dentro: 592 -> 584
+    ...on('A', 'sky', [
+      S(14, { width: 4.4, obs: [[7, 1, 'blocks', 8]] }),
+      T(90, 9, { width: 4 }),
+      S(5, { width: 3.6, checkpoint: true }),
+      E({ tag: 'boca', width: 3.2, lamp: 1 }),
+    ]),
     ...on('A', 'inside', [
-      S(15, { walls: true, width: 3, tag: 'corredor1' }),
-      T(90, 9, { width: 4.5 }),
-      S(6, { width: 4, surface: 'dirt', tag: 'sala1' }),
-      T(-40, 8, { width: 3.6, tag: 'chicane', surface: 'dirt' }), T(40, 8, { width: 3.6, tag: 'chicane', surface: 'dirt' }),
-      S(8, { width: 4 }),
-      T(90, 9, { width: 4.5 }),
-      S(8, { width: 4 }),
-      E({ walls: true, width: 3.2, tag: 'escada1' }),
-      S(8, { width: 4, surface: 'dirt' }),
-      T(90, 9, { width: 4.5, checkpoint: true }),
-      S(22, { walls: true, width: 2.8, tag: 'nucleo' }),
-      jump({ v: 10, len: 3.5, rise: 0.4, gap: 7, total: 4, land: 9, width: 3.6, tag: 'shaft', margin: 0.6 }),
-      S(8, { width: 4 }),
-      T(90, 9, { width: 4.5, surface: 'carpet' }),
-      S(8, { width: 4.2, surface: 'carpet', tag: 'salao' }),
-      jump({ v: 8.5, len: 2.6, rise: 0.45, gap: 3.6, total: 0, land: 4.5, width: 3.6, margin: 0.35, tag: 'mesa' }),
-      S(20, { width: 4.2, surface: 'carpet', tag: 'salao' }),
-      jump({ v: 11.5, len: 4.5, rise: 0.7, gap: 13, total: 8, land: 18, width: 4, gapZone: 'sky', landZone: 'sky', landBlock: 'B', tag: 'janela' }),
+      S(15, { walls: true, width: 2.8, tag: 'corredor1' }),
+      T(90, 9, { width: 4 }),
+      S(6, { width: 3.8, surface: 'dirt', tag: 'sala1', shore: 1, doors: [[.4, 5, 4, 'block']] }),
+      T(-40, 8, { width: 3.4, tag: 'chicane', surface: 'dirt', shore: 1 }), T(40, 8, { width: 3.4, tag: 'chicane', surface: 'dirt', shore: 1 }),
+      S(8, { width: 3.8 }),
+      T(90, 9, { width: 4 }),
+      S(8, { width: 3.8 }),
+      E({ walls: true, width: 3, tag: 'escada1', wm: 'wall', lamp: 1 }),
+      S(8, { width: 3.8, surface: 'dirt' }),
+      T(90, 9, { width: 4, checkpoint: true }),
+      S(22, { walls: true, width: 2.7, tag: 'nucleo', wm: 'wall', lamp: 1 }),
+      R4({ tag: 'shaft' }),
+      S(8, { width: 3.8 }),
+      T(90, 9, { width: 4, surface: 'carpet' }),
+      S(24, { width: 4.4, surface: 'carpet', tag: 'salao', vmax: 10, obs: [[6, -1, 'reel'], [16, 1, 'crate', 12]], doors: [[.45, 6, 5, 'block']], spray: 1 }),
+      HOP({ tag: 'vala1' }),
+      S(17, { width: 3.8, surface: 'carpet', tag: 'salao', gate2: 'logoDark' }),
+      jump({ v: 11.5, len: 4.5, rise: .7, gap: 13, total: 8, land: 18, width: 3.6, gapZone: 'sky', landZone: 'sky', landBlock: 'B', tag: 'janela' }),
     ]),
-    // ---- andaimes entre as alas, a céu aberto (576)
+  ] },
+  // 1. andaimes entre as alas e torre C: 576 -> 564
+  { name: 'alas', list: () => [
     ...on('B', 'sky', [
-      S(12, { width: 3, surface: 'metal', tag: 'passarela', checkpoint: true, walls: true }),
-      T(45, 16, { width: 3.2, surface: 'wood', walls: true }),
-      S(14, { width: 3, surface: 'metal', tag: 'viga', walls: true }),
-      T(45, 16, { width: 3.2, surface: 'wood', walls: true }),
-      jump({ v: 11, len: 4.5, rise: 0.7, gap: 10, total: 4, land: 12, width: 3.4, landBlock: 'C', landZone: 'inside', tag: 'entradaC' }),
+      S(12, { width: 2.6, surface: 'metal', tag: 'passarela', checkpoint: true, walls: true, gate: 'logoOrange' }),
+      T(45, 16, { width: 2.8, surface: 'wood', walls: true }),
+      S(16, { width: 1.9, surface: 'metal', tag: 'viga', vmax: 11, press: 1 }),
+      T(45, 16, { width: 2.8, surface: 'wood', walls: true }),
+      jump({ v: 11, len: 4.5, rise: .7, gap: 10, total: 4, land: 12, width: 3.2, landBlock: 'C', landZone: 'inside', tag: 'entradaC' }),
     ]),
-    // ---- torre C, por dentro: 572 -> 564
     ...on('C', 'inside', [
-      S(8, { width: 4 }),
-      T(90, 9, { width: 4.5, surface: 'dirt' }),
-      S(16, { walls: true, width: 3, tag: 'corredor2', checkpoint: true }),
-      E({ walls: true, width: 3.2, tag: 'escada2' }),
-      S(8, { width: 4 }),
-      T(-90, 9, { width: 4.5 }),
-      S(5, { width: 3.6, tag: 'formas' }),
-      T(35, 8, { width: 3.4, tag: 'chicane' }), T(-35, 8, { width: 3.4, tag: 'chicane' }),
-      S(12, { width: 3.6, surface: 'wood', tag: 'formas' }),
-      jump({ v: 10.5, len: 3.5, rise: 0.4, gap: 7.5, total: 4, land: 9, width: 3.8, tag: 'laje', margin: 0.6 }),
-      S(8, { width: 4 }),
-      T(-90, 9, { width: 4.5 }),
-      S(24, { width: 4, surface: 'dirt', tag: 'vidros', checkpoint: true }),
+      S(9, { width: 4.2, checkpoint: true }),
+      T(90, 9, { width: 4, surface: 'dirt' }),
+      S(16, { walls: true, width: 2.7, tag: 'corredor2', lamp: 1 }),
+      E({ walls: true, width: 3, tag: 'escada2', wm: 'wall' }),
+      S(8, { width: 3.8 }),
+      T(-90, 9, { width: 4 }),
     ]),
-    // ---- terraços escalonados, em ritmo: 564 -> 540
+    ...on('C2', 'inside', [
+      S(5, { width: 3.4, shore: 1 }),
+      T(35, 8, { width: 3.2, tag: 'chicane', shore: 1 }), T(-35, 8, { width: 3.2, tag: 'chicane', shore: 1 }),
+      S(24, { width: 4.4, surface: 'wood', tag: 'formas', vmax: 10, shore: 1, checkpoint: true, obs: [[7, 1, 'bags'], [18, -1.05, 'drums']] }),
+      R4({ tag: 'laje', v: 10.5, gap: 7.5 }),
+      S(8, { width: 3.8 }),
+      T(-90, 9, { width: 4 }),
+      S(26, { width: 4.2, surface: 'dirt', tag: 'vidros', obs: [[9, 0, 'log']], doors: [[.75, 7, 5, 'wall']], spray: 1 }),
+      jump({ v: 12.4, len: 5, rise: .9, gap: 14, total: 8, land: 16, width: 3.8, gapZone: 'sky', landZone: 'sky', landBlock: 'E1', tag: 'ritmo1' }),
+    ]),
+  ] },
+  // 2. terraços em ritmo pela face sul: 556 -> 524
+  { name: 'terracos', list: () => [
     ...on('E1', 'sky', [
-      jump({ v: 12.4, len: 5, rise: 0.9, gap: 14, total: 8, land: 16, width: 4.2, block: 'C', landBlock: 'E1', tag: 'ritmo1' }),
-      S(10, { width: 4.5 }),
-      jump({ v: 12.4, len: 5, rise: 0.9, gap: 14, total: 8, land: 16, width: 4.2, block: 'E1', landBlock: 'E2', tag: 'ritmo2' }),
-      S(10, { width: 4.5, block: 'E2' }),
-      jump({ v: 13.5, len: 5.5, rise: 1.1, gap: 17, total: 8, land: 18, width: 4.2, block: 'E2', landBlock: 'E3', tag: 'ritmo3', margin: 1 }),
-      S(10, { width: 4.5, block: 'E3', checkpoint: true }),
-      T(-60, 16, { width: 4.5, block: 'E3' }),
-      S(6, { width: 4, block: 'E3' }),
+      S(6, { width: 4.4, checkpoint: true }),
+      T(90, 10, { width: 4.2 }),
+      S(12, { width: 4.4, obs: [[5, .95, 'blocks', -10]] }),
+      T(90, 10, { width: 4.2 }),
+      S(5, { width: 4 }),
+      jump({ v: 12.4, len: 5, rise: .9, gap: 14, total: 8, land: 16, width: 3.8, zone: 'sky', landBlock: 'E2', tag: 'ritmo2', press: 1 }),
     ]),
-    // ---- lança de guindaste e salto de prédio para prédio (22 m)
-    ...on('crane', 'sky', [
-      S(28, { width: 3, surface: 'metal', tag: 'lanca', walls: true }),
-      jump({ v: 13.8, len: 6, rise: 1.1, gap: 22, total: 16, land: 26, width: 3, landWidth: 5.5, rampSurface: 'metal', landBlock: 'D', tag: 'predio', margin: 1.6 }),
+    ...on('E2', 'sky', [
+      S(9, { width: 4 }),
+      jump({ v: 13.5, len: 5.5, rise: 1.1, gap: 17, total: 12, land: 20, width: 3.8, zone: 'sky', landBlock: 'E3', tag: 'ritmo3', margin: 1, press: 1 }),
     ]),
-    // ---- torre vizinha D: 524 -> 516
-    ...on('D', 'inside', [
-      S(12, { width: 4.5, checkpoint: true }),
-      T(-90, 9, { width: 4.5 }),
-      S(14, { width: 4, surface: 'dirt', tag: 'sala2' }),
-      T(-30, 8, { width: 3.4, tag: 'chicane' }), T(30, 8, { width: 3.4, tag: 'chicane' }), S(3, { width: 3.4 }),
-      E({ walls: true, width: 3.2, tag: 'escada3' }),
-      T(90, 9, { width: 4.5 }),
-      S(20, { walls: true, width: 2.8, tag: 'escuro' }),
-      jump({ v: 10.5, len: 3.5, rise: 0.4, gap: 7.5, total: 4, land: 9, width: 3.8, tag: 'laje2', margin: 0.6 }),
-      S(8, { width: 4 }),
-      T(90, 9, { width: 4.5, surface: 'carpet' }),
-      S(22, { width: 4.2, surface: 'carpet', tag: 'ultima', checkpoint: true }),
+    ...on('E3', 'sky', [
+      S(12, { width: 4.4, checkpoint: true, gate: 'logoDark', obs: [[9, -1, 'jersey']] }),
+      T(-38, 10, { width: 3.6 }), T(38, 10, { width: 3.6 }),
+      S(6, { width: 3.4 }),
+      E({ length: 24, drop: 8, width: 3, tag: 'boca2', lamp: 1 }),
     ]),
-    // ---- salto-assinatura
-    ...on('F', 'sky', [
-      S(34, { width: 4, drop: 9, surface: 'wood', tag: 'embalo' }),
-      jump({ v: 17.4, len: 8, rise: 1.5, gap: 38, total: 36, land: 40, width: 4, landWidth: 8, landBlock: 'G', tag: 'assinatura', margin: 2.8 }),
-      S(26, { width: 7, block: 'G', tag: 'chegada', zone: 'outside' }),
-      S(40, { width: 7, block: 'G', tag: 'finish', zone: 'outside' }),
+    ...on('E3', 'inside', [
+      S(7, { width: 3.8, surface: 'carpet' }),
+      S(24, { walls: true, width: 2.6, surface: 'carpet', tag: 'hotel', wm: 'block' }),
+      S(6, { width: 4, surface: 'carpet', checkpoint: true }),
+      T(90, 9, { width: 4 }),
+      S(8, { width: 3.8 }),
     ]),
-  ];
+  ] },
+  // 3. face oeste: o pranchão, a viga e a oficina: 528 -> 476
+  { name: 'oeste', list: () => [
+    ...on('W1', 'sky', [
+      D(36, 12, { tag: 'pranchao', width: 3.2, press: 1 }),
+      jump({ v: 16, len: 6, rise: 1, gap: 24, total: 20, land: 28, width: 3.4, landWidth: 5, zone: 'sky', landBlock: 'W2', tag: 'andaime', margin: 1.6, press: 1 }),
+    ]),
+    ...on('W2', 'sky', [
+      S(10, { width: 4.2, checkpoint: true, gate: 'logoOrange' }),
+      S(24, { width: 1.8, surface: 'metal', tag: 'fio', vmax: 11, deck: 1, press: 1 }),
+      T(30, 12, { width: 2.6, surface: 'wood', deck: 1 }), T(-30, 12, { width: 2.6, surface: 'wood', deck: 1 }),
+    ]),
+    ...on('W3', 'inside', [
+      S(26, { width: 4.4, surface: 'dirt', tag: 'oficina', vmax: 10.5, checkpoint: true, shore: 1, obs: [[8, -1, 'gen'], [18, 1, 'reel']], spray: 1 }),
+      E({ length: 24, drop: 8, walls: true, width: 3, tag: 'escada4', wm: 'wall', lamp: 1 }),
+      S(12, { width: 3.8, checkpoint: true }),
+      R8({ tag: 'fosso1' }),
+      S(8, { width: 3.8 }),
+      T(90, 9, { width: 4 }),
+      S(6, { width: 3.8 }),
+    ]),
+  ] },
+  // 4. face norte: a sala de máquinas em caracol, o corredor escuro e o salto sobre o helicóptero: 476 -> 392
+  { name: 'norte', list: () => [
+    ...on('N1', 'inside', [
+      S(26, { width: 4.4, tag: 'maquinas', vmax: 9.5, checkpoint: true, obs: [[7, .95, 'gen'], [18, -.95, 'crate', 8]] }),
+      T(90, 8, { width: 3.8 }), S(6, { width: 3.6 }), T(90, 8, { width: 3.8 }),
+      E({ walls: true, width: 3, tag: 'escada5', wm: 'wall' }),
+      S(4, { width: 3.6 }),
+      T(90, 8, { width: 3.8, surface: 'dirt' }), S(6, { width: 3.6, surface: 'dirt', shore: 1 }), T(90, 8, { width: 3.8, surface: 'dirt' }),
+      S(6, { width: 3.6, checkpoint: true }),
+      S(26, { walls: true, width: 2.6, tag: 'escuro', wm: 'wall', dark: 1, lamp: 1 }),
+      S(32, { width: 4.4, surface: 'carpet', tag: 'marmore', vmax: 12, obs: [[8, 0, 'column'], [21, 0, 'log']], doors: [[.9, 6, 5, 'wall']], spray: 1 }),
+      jump({ v: 13, len: 5, rise: .9, gap: 16, total: 12, land: 20, width: 3.8, gapZone: 'sky', landZone: 'sky', landBlock: 'N2', tag: 'janela2', margin: 1, press: 1 }),
+    ]),
+    ...on('N2', 'sky', [
+      S(26, { width: 5.4, tag: 'cacamba', checkpoint: true, vmax: 12, obs: [[17, 0, 'swing', 0, { amp: 1.7, T: 5.2 }]] }),
+      E({ length: 24, drop: 8, width: 3.2, tag: 'escadao' }),
+      S(8, { width: 4, checkpoint: true, zone: 'inside' }),
+      D(36, 12, { tag: 'embalo1', width: 3.8, gate: 'logoOrange' }),
+      jump({ v: 19.3, len: 8, rise: 1.45, gap: 46, total: 44, land: 48, width: 4, landWidth: 8, zone: 'sky', landBlock: 'V0', tag: 'heli-under', margin: 3.5, press: 1 }),
+    ]),
+  ] },
+  // 5. torre vizinha, por dentro, e o salto de volta: 392 -> 332
+  { name: 'vizinha', list: () => [
+    ...on('V0', 'sky', [
+      S(16, { width: 5, checkpoint: true, gate: 'logoDark' }),
+      T(90, 12, { width: 4.2 }),
+      S(8, { width: 3.8 }),
+    ]),
+    ...on('V1', 'sky', [
+      E({ length: 24, drop: 8, width: 3.2, tag: 'boca3', lamp: 1 }),
+    ]),
+    ...on('V1', 'inside', [
+      S(8, { width: 3.8, checkpoint: true }),
+      T(90, 9, { width: 4 }),
+      S(38, { width: 4.6, surface: 'dirt', tag: 'deposito', vmax: 10.5, shore: 1, obs: [[8, -1.05, 'bags', 6], [19.5, 1.05, 'blocks'], [31, -1.05, 'drums']] }),
+      T(-90, 9, { width: 4 }),
+      S(6, { width: 3.8, checkpoint: true }),
+      R8({ tag: 'fosso2' }),
+      S(7, { width: 3.8 }),
+      T(-90, 9, { width: 4 }),
+      S(22, { walls: true, width: 2.6, tag: 'dutos', wm: 'block', dark: 1, lamp: 1 }),
+      T(90, 9, { width: 4, surface: 'carpet' }),
+      S(8, { width: 3.8, surface: 'carpet', checkpoint: true }),
+      HOP({ tag: 'vala2' }),
+      S(8, { width: 3.8, surface: 'carpet' }),
+      T(90, 9, { width: 4, surface: 'carpet' }),
+      S(10, { width: 4, surface: 'carpet', checkpoint: true, spray: 1 }),
+    ]),
+    ...on('V1', 'sky', [
+      D(16, 5, { tag: 'embalo2', width: 3.4, gate: 'logoOrange' }),
+      flip({ v: 13, len: 5, rise: 1, gap: 18, margin: 1.05, belly: 13, v2: 12, gap2: 17, margin2: 1.2, total: 35, land: 36, width: 3.4, landWidth: 6, landBlock: 'L1' }),
+    ]),
+  ] },
+  // 6. face leste: estacionamento em caracol: 332 -> 296
+  { name: 'leste', list: () => [
+    ...on('L1', 'sky', [
+      S(10, { width: 4.4, checkpoint: true, gate: 'logoOrange' }),
+      T(-90, 10, { width: 4 }),
+      S(10, { width: 3.6 }),
+      E({ tag: 'boca4', width: 3.2, lamp: 1 }),
+    ]),
+    ...on('L1', 'inside', [
+      S(40, { width: 4.8, tag: 'garagem', checkpoint: true, vmax: 10.5, obs: [[8, .9, 'column'], [19.5, -.9, 'column'], [31, .9, 'column']] }),
+      T(360, 10.5, { width: 3.4, drop: 8, walls: true, tag: 'caracol', surface: 'concrete' }),
+      S(8, { width: 3.8, checkpoint: true }),
+      S(22, { walls: true, width: 2.6, tag: 'corredor3', wm: 'wall', obs: [[14, 0, 'log']] }),
+      S(10, { width: 3.8 }),
+      jump({ v: 13, len: 5, rise: .9, gap: 16, total: 16, land: 24, width: 3.6, gapZone: 'sky', landZone: 'sky', landBlock: 'L2', tag: 'janela3', margin: 1, press: 1 }),
+    ]),
+    ...on('L2', 'sky', [
+      S(12, { width: 4.4, checkpoint: true, obs: [[8, 1, 'jersey', 12]] }),
+      T(90, 12, { width: 4.2 }),
+      S(6, { width: 3.8 }),
+    ]),
+  ] },
+  // 7. face sul, estrutura metálica: vigas, vãos em sequência e a prancha gigante: 308 -> 224
+  { name: 'aco', list: () => [
+    ...on('S1', 'sky', [
+      D(28, 9, { width: 3, surface: 'metal', tag: 'grade' }),
+      S(4, { width: 2.6, surface: 'metal', deck: 1 }),
+      ...[1, 2, 3].flatMap((k) => [...jump({ v: 10.6, len: 3, rise: .5, gap: 6.5, total: 1, land: 6, width: 2.8, landWidth: 2.8, rampSurface: 'metal', landSurface: 'metal', zone: 'sky', margin: .5, tag: 'vigas' + k }), S(5, { width: 2.4, surface: 'metal', deck: 1 })]),
+      S(12, { width: 3.4, surface: 'metal', deck: 1, checkpoint: true, walls: true }),
+      T(-40, 12, { width: 2.4, surface: 'metal', deck: 1 }), T(40, 12, { width: 2.4, surface: 'metal', deck: 1 }),
+      S(18, { width: 1.8, surface: 'metal', tag: 'fio2', vmax: 11, deck: 1, press: 1 }),
+      S(10, { width: 3.4, surface: 'wood', deck: 1, checkpoint: true, walls: true }),
+      D(44, 18, { tag: 'pranchaGigante', width: 3.4, press: 1 }),
+      jump({ v: 19.5, len: 8, rise: 1.4, gap: 40, total: 34, land: 42, width: 3.8, landWidth: 7, zone: 'sky', landBlock: 'S2', tag: 'gigante', margin: 2.6, press: 1 }),
+    ]),
+    ...on('S2', 'sky', [
+      S(16, { width: 5, checkpoint: true, gate: 'logoOrange', spray: 1 }),
+      T(90, 10, { width: 4 }),
+      S(5, { width: 3.6 }),
+      E({ tag: 'boca5', width: 3.2, lamp: 1 }),
+    ]),
+    ...on('S2', 'inside', [
+      S(34, { width: 4.4, surface: 'dirt', tag: 'betoneira', vmax: 10.5, checkpoint: true, shore: 1, obs: [[11.5, -1, 'blocks', 10], [25, 1, 'lumber']] }),
+      T(-35, 10, { width: 3.6 }), T(35, 10, { width: 3.6 }),
+      S(8, { width: 3.8 }),
+    ]),
+  ] },
+  // 8. face oeste, baixo: cascata de lajes e o poço do elevador: 232 -> 164
+  { name: 'cascata', list: () => [
+    ...on('X1', 'inside', [
+      E({ walls: true, width: 2.9, tag: 'escada6', wm: 'wall' }),
+      S(9, { width: 3.8, checkpoint: true }),
+      R4({ tag: 'laje3', land: 10 }), S(7, { width: 3.8 }),
+      R8({ tag: 'laje4' }), S(7, { width: 3.8 }),
+      R4({ tag: 'laje5', land: 10 }), S(8, { width: 3.8 }),
+      T(90, 9, { width: 4, surface: 'carpet' }),
+      S(26, { width: 4.4, surface: 'carpet', tag: 'salao2', vmax: 10, checkpoint: true, obs: [[7, 1, 'crate', 10], [18, -1, 'reel']], spray: 1 }),
+      T(-90, 9, { width: 4, surface: 'carpet' }),
+      S(8, { width: 3.8 }),
+      jump({ v: 13.5, len: 5.5, rise: 1.1, gap: 17, total: 20, land: 28, width: 3.6, gapZone: 'sky', landZone: 'sky', landBlock: 'X2', tag: 'janela4', margin: 1, press: 1 }),
+    ]),
+    ...on('X2', 'sky', [
+      S(24, { width: 5.4, tag: 'cacamba', checkpoint: true, vmax: 12, obs: [[17, 0, 'swing', 0, { amp: 1.7, T: 4.6 }]] }),
+      T(-40, 10, { width: 3.6 }), T(40, 10, { width: 3.6 }),
+      S(6, { width: 3.6 }),
+      jump({ v: 14.5, len: 6, rise: 1.1, gap: 21, total: 24, land: 32, width: 3.6, landWidth: 5, zone: 'sky', landBlock: 'X3', tag: 'terraco', margin: 1.4, press: 1 }),
+    ]),
+    ...on('X3', 'sky', [
+      S(12, { width: 4.2, checkpoint: true, gate: 'logoDark' }),
+      T(90, 12, { width: 4 }),
+      S(6, { width: 3.8 }),
+    ]),
+  ] },
+  // 9. base oeste: escadaria longa, caracol e galeria técnica: 172 -> 112
+  { name: 'galeria', list: () => [
+    ...on('Y1', 'sky', [
+      E({ length: 36, drop: 12, width: 3, tag: 'escadao2', lamp: 1 }),
+    ]),
+    ...on('Y1', 'inside', [
+      S(9, { width: 3.8, checkpoint: true }),
+      T(90, 8, { width: 3.8 }), S(8, { width: 3.6, shore: 1 }), T(-90, 8, { width: 3.8 }),
+      S(24, { width: 4.2, surface: 'dirt', tag: 'galeria', vmax: 10.5, checkpoint: true, shore: 1, obs: [[6, 0, 'log'], [15, .95, 'gen']] }),
+      T(-720, 10.5, { width: 3.2, drop: 16, walls: true, tag: 'caracol2' }),
+      S(8, { width: 3.8, checkpoint: true }),
+      S(30, { walls: true, width: 2.5, tag: 'tunel', wm: 'wall', dark: 1, lamp: 1, obs: [[20, 0, 'log']] }),
+      S(9, { width: 3.8, checkpoint: true }),
+      R8({ tag: 'fosso3', v: 11.8 }),
+      S(8, { width: 3.8 }),
+      R8({ tag: 'fosso4', v: 11.8 }),
+      S(8, { width: 3.8 }),
+    ]),
+    ...on('Y1', 'sky', [
+      D(34, 12, { width: 3.2, tag: 'saida', gate: 'logoOrange' }),
+      jump({ v: 16, len: 6, rise: 1.1, gap: 26, total: 28, land: 36, width: 3.6, landWidth: 6, zone: 'sky', landBlock: 'Z1', tag: 'base', margin: 1.8, press: 1 }),
+    ]),
+  ] },
+  // 10. canto noroeste: última sala, embalo e o salto-assinatura até a praça: 112 -> 4
+  { name: 'assinatura', list: () => [
+    ...on('Z1', 'sky', [
+      S(12, { width: 4.4, checkpoint: true }),
+      E({ length: 24, drop: 8, tag: 'boca6', width: 3, lamp: 1 }),
+    ]),
+    ...on('Z1', 'inside', [
+      S(42, { width: 4.6, tag: 'ultima', vmax: 10.5, surface: 'carpet', checkpoint: true, spray: 1, obs: [[8, -1.05, 'crate', 8], [19.5, 1.05, 'drums'], [31, -1.05, 'reel']] }),
+      T(-90, 9, { width: 4 }),
+      S(12, { width: 3.8, checkpoint: true }),
+    ]),
+    ...on('Z1', 'sky', [
+      D(52, 24, { width: 3.8, tag: 'embalo', gate: 'logoOrange', press: 1 }),
+      jump({ v: 20.6, len: 9, rise: 1.6, gap: 52, total: 64, land: 66, width: 4.2, landWidth: 9, zone: 'sky', landBlock: 'G', landZone: 'outside', tag: 'assinatura', margin: 4, press: 1 }),
+    ]),
+    ...on('G', 'outside', [
+      S(30, { width: 8, tag: 'chegada', gate: 'logoDark' }),
+      S(44, { width: 8, tag: 'finish' }),
+    ]),
+  ] },
+];
+
+export function sections() {
+  const L = STAGES.flatMap((q, k) => q.list().flat().map((c) => ({ ...c, stage: k })));
+  for (let i = L.length - 2; i >= 0; i--) if (L[i].type === 'landing') L[i].stage = L[i + 1].stage; // a recepção pertence ao prédio de chegada
+  return L;
 }
 
-export function buildTrack() { return new Track(sections(), { startY: START_Y, startPos: [0, 0], startHeading: 0 }); }
+const FLAT = (c) => (c.type === 'straight' || c.type === 'turn') && !c.drop;
+// Tablado, passarela ou rampa: há vazio dos dois lados. O resto fica sobre uma laje e tem cerca.
+export const elevated = (c) => c.type === 'ramp' || c.type === 'landing' || !!c.drop && c.type !== 'stairs' || c.tag === 'plataforma' || !!c.deck || c.block === 'B';
+
+export function buildTrack() {
+  const list = sections();
+  const t = new Track(list, { startY: START_Y, startPos: [0, 0], startHeading: 0 });
+  t.id = TRACK_ID; t.obstacles = [];
+  for (const c of t.sections) {
+    if (FLAT(c) && !c.walls && !elevated(c)) c.fence = true;
+    for (const [d, lat, kind, turn = 0, move = null] of c.obs || []) {
+      const K = OBST[kind], w = K.w || c.width + .5, s = c.s0 + d; // folga para objetos girados alguns graus
+      const a = Math.abs(turn) * Math.PI / 180, W = w * Math.cos(a) + K.d * Math.sin(a), Dp = K.d * Math.cos(a) + w * Math.sin(a);
+      t.obstacles.push({ s, s0: s - Dp / 2, s1: s + Dp / 2, lat, w: W, d: Dp, h: K.h, y: K.y || 0, kind, turn, move: move && { amp: move.amp, T: move.T, ph: move.ph || 0 }, stage: c.stage, full: !K.w });
+    }
+  }
+  t.obstacles.sort((p, q) => p.s0 - q.s0);
+  t.stages = STAGES.map((q, k) => { const L = t.sections.filter((c) => c.stage === k); return { name: q.name, s0: L[0].s0, s1: L.at(-1).s1, y0: L[0].y0, y1: L.at(-1).y1 }; });
+  return t;
+}
+// posição lateral de um obstáculo que se move (caçamba no cabo), função do relógio da prova
+export const obstLat = (o, time) => o.move ? o.lat + o.move.amp * Math.sin(6.28318 * time / o.move.T + o.move.ph) : o.lat;
+
+// ---------------------------------------------------------------- volumes: um prédio (bloco) por trecho, e as massas de enchimento da torre
+// Cada bloco nasce do traçado: retângulo em volta do que se apoia em laje, cobertura no piso mais alto, pavimentos de 4 em 4 m.
+// Ajustes por bloco: m = folga [oeste, norte, leste, sul], shell = pavimentos crus abaixo do último usado.
+const BLOCK = {
+  T: { m: [9, 0, 12, 9], decks: 1, fix: (r) => { r.lip = r[1] - .05; r[1] = -60; } }, A: { m: [13, 7, 0, 12] }, L1: { also: 'caracol' }, B: { open: 1 }, W1: { open: 1 }, S1: { open: 1 }, G: { rect: [-46, -30, 46, 26], shell: 0, plaza: 1 },
+};
+const MASS = [ // [x0, z0, x1, z1, altura]: enchem o miolo entre as voltas da espiral
+  [18, -64, 83, 24, 552], [-14, -194, 60, -147, 452], [60, -210, 150, -147, 424], [-14, -147, 5, 8, 500], [84, -139, 141, -106, 540],
+  [-97, -222, -16, -120, 330], [-90, -120, -32, -20, 372], [-98, -20, -32, 60, 344], [-92, 60, 60, 120, 356], [60, 58, 134, 118, 384], [-32, -226, 134, 58, 396], [134, -190, 200, -62, 300],
+];
+export function planBlocks(track) {
+  const S = track.sections, ids = [...new Set(S.filter((c) => !bare(c)).map((c) => c.block))], out = [];
+  for (const id of ids) {
+    const cfg = BLOCK[id] || {}, L = S.filter((c) => c.block === id && !bare(c)), use = L.filter((c) => cfg.decks || c.tag === cfg.also || c.type === 'stairs' || c.type === 'landing' || c.type === 'ramp' || !elevated(c));
+    const first = L[0], last = L.at(-1), i0 = S.indexOf(first), i1 = S.indexOf(last), solid = L.filter((c) => c.type === 'stairs' || !elevated(c));
+    // rampas e pousos só contam se encostam em laje (os tablados sobre o vazio ficam fora do prédio)
+    const keep = use.filter((c) => c.tag === cfg.also || c.type === 'landing' || c.type === 'stairs' || cfg.decks || !elevated(c) || (c.type === 'ramp' && S[S.indexOf(c) - 1]?.block === id && !elevated(S[S.indexOf(c) - 1])));
+    const q = { id, f: { yaw: 0 }, stage: first.stage, floors: [], shell: cfg.shell ?? 3, open: !!cfg.open || !solid.length, plaza: !!cfg.plaza, rect: null, roof: 0, base: 0 };
+    if (q.open) { q.roof = q.base = Math.min(...L.map((c) => c.y1)); out.push(q); continue; }
+    let a0 = 1e9, b0 = 1e9, a1 = -1e9, b1 = -1e9; const eat = (n) => { a0 = Math.min(a0, n.x); a1 = Math.max(a1, n.x); b0 = Math.min(b0, n.z); b1 = Math.max(b1, n.z); };
+    for (const n of track.nodes) if (keep.includes(S[n.section])) eat(n);
+    const m = cfg.m ? [...cfg.m] : [7, 7, 7, 7], dir = (h) => [Math.sin(h) < -.7 ? 0 : Math.sin(h) > .7 ? 2 : Math.cos(h) > .7 ? 1 : 3]; // lado para onde aponta o rumo
+    const e0 = track.sample(first.s0 + 1e-4), eK = keep.at(-1), e1 = track.sample(eK.s1 - 1e-4), inS = (dir(e0.heading)[0] + 2) % 4, outS = dir(e1.heading)[0], at = (p, sd) => Math.abs((sd % 2 ? p.z : p.x) - [a0, b0, a1, b1][sd]) < .6;
+    if (!cfg.m) { if (at(e0, inS) && first.s0 > 0) m[inS] = 0; if (at(e1, outS)) m[outS] = eK.type === 'ramp' || S[i1 + 1] ? 0 : 6; }
+    q.rect = cfg.rect ? null : [a0 - m[0], b0 - m[1], a1 + m[2], b1 + m[3]].map((v) => Math.round(v * 100) / 100);
+    if (cfg.fix) { cfg.fix(q.rect); if (q.rect.lip) { q.extra = [[q.rect[0], q.rect.lip, q.rect[2], q.rect[1]]]; } }
+    if (cfg.rect) { const cx = (a0 + a1) / 2; q.rect = [cx + cfg.rect[0], b0 + cfg.rect[1], cx + cfg.rect[2], b1 + cfg.rect[3]]; }
+    const ys = []; for (const c of solid) { const top = c.type === 'stairs' ? c.y0 : c.y0; ys.push([top, c.zone !== 'inside'], [c.y1, c.type !== 'stairs' && c.zone !== 'inside']); }
+    const hi = Math.max(...ys.map((v) => v[0])), lo = Math.min(...ys.map((v) => v[0])), open = ys.some((v) => v[0] === hi && v[1]);
+    q.roof = Math.round((open ? hi : hi + FLOOR) * 100) / 100; for (let y = q.roof - FLOOR; y > lo - .1; y -= FLOOR) q.floors.push(y);
+    q.base = (q.floors.at(-1) ?? q.roof) - q.shell * FLOOR; q.sky = open; out.push(q);
+  }
+  return out;
+}
+// Volumes cheios (caixas alinhadas aos eixos) do que está embaixo dos pavimentos crus: cada pedaço desce até o chão ou até a cobertura do vizinho mais baixo.
+export function planBodies(blocks) {
+  const src = [...blocks.filter((q) => !q.open && !q.plaza).map((q) => ({ r: q.rect, top: q.base, roof: q.roof, id: q.id })), ...MASS.map((m, i) => ({ r: m.slice(0, 4), top: m[4], roof: m[4], id: 'M' + i, mass: true }))], out = [];
+  for (const q of src) {
+    const low = src.filter((o) => o !== q && o.roof < q.top - .5 && o.r[0] < q.r[2] - .2 && o.r[2] > q.r[0] + .2 && o.r[1] < q.r[3] - .2 && o.r[3] > q.r[1] + .2);
+    const cut = (k) => [...new Set([q.r[k], q.r[k + 2], ...low.flatMap((o) => [o.r[k], o.r[k + 2]]).filter((v) => v > q.r[k] + .1 && v < q.r[k + 2] - .1)])].sort((a, b) => a - b), X = cut(0), Z = cut(1);
+    for (let i = 0; i < X.length - 1; i++) for (let j = 0; j < Z.length - 1; j++) {
+      const x = (X[i] + X[i + 1]) / 2, z = (Z[j] + Z[j + 1]) / 2, y0 = Math.max(0, ...low.filter((o) => x > o.r[0] && x < o.r[2] && z > o.r[1] && z < o.r[3]).map((o) => o.roof));
+      const prev = out.at(-1); if (prev && prev.id === q.id && prev.y0 === y0 && prev.x0 === X[i] && prev.x1 === X[i + 1] && Math.abs(prev.z1 - Z[j]) < .01) prev.z1 = Z[j + 1]; else out.push({ id: q.id, mass: !!q.mass, x0: X[i], z0: Z[j], x1: X[i + 1], z1: Z[j + 1], y0, y1: q.top });
+    }
+  }
+  return out;
+}
 
 // Lista os saltos com tudo que a balística precisa.
 export function jumps(track) {
@@ -157,10 +449,13 @@ export function fly(track, j, v, cb) {
 }
 
 // Tubo livre: para cada nó { x, z, lo, hi, r, s }. Nada sólido pode entrar em [lo, hi] a menos de r do nó.
+export const FLIP = { r: 8, below: 7, above: 9 };   // volume livre em volta da barriga (m)
 export const HEAD = 2.75;             // altura livre sobre o chão (capacete + folga)
 export function clearance(track) {
   const tubes = track.nodes.map((n) => ({ x: n.x, z: n.z, s: n.s, type: n.type, heading: n.heading,
     lo: n.y + 0.03, hi: n.y + HEAD, r: n.width / 2 + 0.3, ground: n.type !== 'gap' }));
+  // corpo e rotor do helicóptero invertido, com folga para o giro
+  track.nodes.forEach((n, i) => { if (track.sections[n.section].tag === 'heli-flip') Object.assign(tubes[i], { lo: n.y - FLIP.below, hi: n.y + FLIP.above, r: FLIP.r }); });
   const at = (s) => { let lo = 0, hi = tubes.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (tubes[m].s <= s) lo = m; else hi = m; } return lo; };
   for (const j of jumps(track)) {
     const first = at(j.s0);

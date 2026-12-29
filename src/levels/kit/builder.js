@@ -1,6 +1,6 @@
 // Construtor de geometria estática: caixas, lajes e paredes recortadas pelo "tubo" da pista, tubos/vigas,
 // tudo mesclado por material e região. Também assa a luz indireta (caminhos difusos em voxels) por vértice.
-import { rng } from './tex.js';
+import { rng } from './rng.js';
 
 export const BAKE_MAX = 5;                       // irradiância máxima representada (codificada em raiz)
 const VOX = 0.5;
@@ -23,7 +23,7 @@ const SPARSE = new Set(['sign', 'paint', 'glow', 'net', 'mesh', 'glass', 'carpet
 export class Builder {
   constructor({ tubes, bounds, cell = 28, seed = 1, vox = VOX }) {
     this.tubes = tubes; this.cell = cell; this.chunks = new Map(); this.f = new Frame(); this.r = rng(seed);
-    this.group = 'x'; this.detail = false; this.tint = [255, 255, 255]; this.lights = []; this.V = vox; this.split = new Set(); this.shell = false;
+    this.group = 'x'; this.detail = false; this.tint = [255, 255, 255]; this.lights = []; this.V = vox; this.split = new Set(); this.shell = false; this.obst = 0; this.solids = null;
     const [x0, y0, z0, x1, y1, z1] = bounds;
     this.vx0 = x0; this.vy0 = y0; this.vz0 = z0;
     this.nx = Math.ceil((x1 - x0) / vox); this.ny = Math.ceil((y1 - y0) / vox); this.nz = Math.ceil((z1 - z0) / vox);
@@ -60,9 +60,9 @@ export class Builder {
   chunk(mat, x, y, z) {
     // interiores: por pavimento; lajes de casca e coberturas: juntas, em regiões maiores
     const lv = Math.floor((y + 0.35) / 4), split = this.split.has(this.group) && !this.shell, C = split ? this.cell * (SPARSE.has(mat) ? 1.7 : 1) : this.cell * 1.7, lk = split ? lv : this.shell ? 's' : 'r';
-    const k = `${mat}|${this.group}|${this.detail ? 'd' : 's'}|${Math.floor(x / C)}|${lk}|${Math.floor(z / C)}`;
+    const k = `${mat}|${this.group}|${this.obst ? 'o' : this.detail ? 'd' : 's'}|${Math.floor(x / C)}|${lk}|${Math.floor(z / C)}`;
     let c = this.chunks.get(k);
-    if (!c) { c = new Chunk(mat, k); c.detail = this.detail; c.group = this.group; c.level = split ? lv : null; this.chunks.set(k, c); }
+    if (!c) { c = new Chunk(mat, k); c.detail = this.detail; c.obst = !!this.obst; c.group = this.group; c.level = split ? lv : null; this.chunks.set(k, c); }
     return c;
   }
   // face plana subdividida: origem p, lados u e v, normal n, uv = [u0,v0, du/ds,dv/ds, du/dt,dv/dt]
@@ -176,12 +176,12 @@ export class Builder {
     }
   }
   // ---- laje recortada pela pista. rects = [[a0,b0,a1,b1]...], holes idem
-  slab(y, th, rects, { top = 'floor', side = 'wall', bottom = 'wall', holes = [], cell = 0.5, cut = true, tess = 2.2 } = {}) {
+  slab(y, th, rects, { top = 'floor', side = 'wall', bottom = 'wall', holes = [], cell = 0.5, cut = true, tess = 2.2, seams = null } = {}) {
     let A0 = 1e9, B0 = 1e9, A1 = -1e9, B1 = -1e9; for (const r of rects) { A0 = Math.min(A0, r[0]); B0 = Math.min(B0, r[1]); A1 = Math.max(A1, r[2]); B1 = Math.max(B1, r[3]); }
     const na = Math.ceil((A1 - A0) / cell - 1e-6), nb = Math.ceil((B1 - B0) / cell - 1e-6), g = new Uint8Array(na * nb), inR = (r, a, b) => a > r[0] && a < r[2] && b > r[1] && b < r[3];
-    const co = 8, busy = new Map();
+    const co = 8, busy = new Map(), X = (i) => Math.min(A1, A0 + i * cell), Z = (j) => Math.min(B1, B0 + j * cell); // a última fiada para na borda, mesmo que a medida não seja múltipla da malha
     for (let j = 0; j < nb; j++) for (let i = 0; i < na; i++) {
-      const a = A0 + (i + .5) * cell, b = B0 + (j + .5) * cell;
+      const a = (X(i) + X(i + 1)) / 2, b = (Z(j) + Z(j + 1)) / 2;
       if (!rects.some((r) => inR(r, a, b)) || holes.some((r) => inR(r, a, b))) continue;
       if (cut) {
         const K = (j / co | 0) * 4096 + (i / co | 0);
@@ -196,11 +196,12 @@ export class Builder {
       let w = 1; while (i + w < na && w < MAX && g[j * na + i + w] && !done[j * na + i + w]) w++;
       let h = 1; out: while (j + h < nb && h < MAX) { for (let k = 0; k < w; k++) if (!g[(j + h) * na + i + k] || done[(j + h) * na + i + k]) break out; h++; }
       for (let q = 0; q < h; q++) for (let k = 0; k < w; k++) done[(j + q) * na + i + k] = 1;
-      this.box(top, A0 + i * cell, y - th, B0 + j * cell, A0 + (i + w) * cell, y, B0 + (j + h) * cell, { faces: 'tb', bottom, tess });
+      this.box(top, X(i), y - th, Z(j), X(i + w), y, Z(j + h), { faces: 'tb', bottom, tess });
     }
     const runs = [];
-    for (let j = 0; j <= nb; j++) for (let i = 0; i < na;) { const u = at(i, j - 1), d = at(i, j); if (u === d) { i++; continue; } let w = 1; while (i + w < na && at(i + w, j - 1) === u && at(i + w, j) === d) w++; runs.push({ ax: 'a', c: B0 + j * cell, s: A0 + i * cell, e: A0 + (i + w) * cell, out: u ? 1 : -1, rim: j === 0 || j === nb }); i += w; }
-    for (let i = 0; i <= na; i++) for (let j = 0; j < nb;) { const l = at(i - 1, j), r = at(i, j); if (l === r) { j++; continue; } let w = 1; while (j + w < nb && at(i - 1, j + w) === l && at(i, j + w) === r) w++; runs.push({ ax: 'b', c: A0 + i * cell, s: B0 + j * cell, e: B0 + (j + w) * cell, out: l ? 1 : -1, rim: i === 0 || i === na }); j += w; }
+    for (let j = 0; j <= nb; j++) for (let i = 0; i < na;) { const u = at(i, j - 1), d = at(i, j); if (u === d) { i++; continue; } let w = 1; while (i + w < na && at(i + w, j - 1) === u && at(i + w, j) === d) w++; runs.push({ ax: 'a', c: Z(j), s: X(i), e: X(i + w), out: u ? 1 : -1, rim: j === 0 || j === nb }); i += w; }
+    for (let i = 0; i <= na; i++) for (let j = 0; j < nb;) { const l = at(i - 1, j), r = at(i, j); if (l === r) { j++; continue; } let w = 1; while (j + w < nb && at(i - 1, j + w) === l && at(i, j + w) === r) w++; runs.push({ ax: 'b', c: X(i), s: Z(j), e: Z(j + w), out: l ? 1 : -1, rim: i === 0 || i === na }); j += w; }
+    if (seams) for (let i = runs.length - 1; i >= 0; i--) if (runs[i].ax === seams.ax && seams.at.some((v) => Math.abs(runs[i].c - v) < cell + .05)) runs.splice(i, 1);
     for (const r of runs) {
       const lo = r.c - (r.out > 0 ? .1 : 0), hi = r.c + (r.out > 0 ? 0 : .1);
       if (r.ax === 'a') this.box(side, r.s, y - th, lo, r.e, y, hi, { faces: r.out > 0 ? 'k' : 'f', solid: false });
@@ -231,29 +232,50 @@ export class Builder {
   finish() { this.list = [...this.chunks.values()].filter((c) => c.count).sort((a, b) => a.key < b.key ? -1 : 1); this.total = this.list.reduce((s, c) => s + c.count, 0); return this.list; }
   signature() { let h = 2166136261; for (const c of this.list) { h = Math.imul(h ^ c.count, 16777619); h = Math.imul(h ^ c.idx.length, 16777619); } return (h ^ this.total) >>> 0; }
 
-  // Luz assada: Uint8Array rgba por vértice (raiz da irradiância / visibilidade do sol)
-  *bake(sky, { rays = 24, bounces = 2 } = {}) {
-    const B = new Baker(this, sky, rays, bounces), out = new Uint8Array(this.total * 4), cache = new Map(); let o = 0, E, n = 0;
-    for (const c of this.list) {
-      for (let i = 0; i < c.count; i++) {
-        const nx = c.n[i * 3], ny = c.n[i * 3 + 1], nz = c.n[i * 3 + 2], px = c.probe[i * 3];
-        if (px !== px) {
-          const x = c.p[i * 3], y = c.p[i * 3 + 1], z = c.p[i * 3 + 2], k = `${Math.round(x * 4)},${Math.round(y * 4)},${Math.round(z * 4)},${Math.round(nx * 4)},${Math.round(ny * 4)},${Math.round(nz * 4)}`;
-          E = cache.get(k); if (!E) { E = B.surface(x, y, z, nx, ny, nz); cache.set(k, E); n++; }
-        } else {
-          const py = c.probe[i * 3 + 1], pz = c.probe[i * 3 + 2], k = `p${Math.round(px * 2)},${Math.round(py * 2)},${Math.round(pz * 2)}`;
-          let C = cache.get(k); if (!C) { C = B.cube(px, py, pz); cache.set(k, C); n += 3; }
-          E = [0, 0, 0, C[6]]; const w = [nx * nx, ny * ny, nz * nz], s = [nx > 0 ? 0 : 1, ny > 0 ? 2 : 3, nz > 0 ? 4 : 5];
-          for (let q = 0; q < 3; q++) for (let ch = 0; ch < 3; ch++) E[ch] += w[q] * C[s[q]][ch];
-        }
-        for (let ch = 0; ch < 3; ch++) out[o++] = Math.round(255 * Math.sqrt(Math.min(1, E[ch] / BAKE_MAX)));
-        out[o++] = Math.round(255 * E[3]);
-        if (n > 1500) { n = 0; yield o / out.length; }
-      }
+  // Luz assada em duas metades: `samples` calcula cada ponto distinto uma vez (é o que vai para o arquivo) e `expand` devolve o
+  // rgba por vértice (raiz da irradiância / visibilidade do sol) repassando a geometria na mesma ordem.
+  *samples(sky, { rays = 24, bounces = 2 } = {}) {
+    const B = new Baker(this, sky, rays, bounces), Q = this.walk(), n = Q.kind.length, size = Q.size, out = new Uint8Array(size), enc = (v) => Math.round(255 * Math.sqrt(Math.min(1, v / BAKE_MAX))); let o = 0;
+    for (let i = 0; i < n; i++) {
+      const p = i * 6, q = Q.at;
+      if (Q.kind[i]) { const C = B.cube(q[p], q[p + 1], q[p + 2]); for (let f = 0; f < 6; f++) for (let ch = 0; ch < 3; ch++) out[o++] = enc(C[f][ch]); out[o++] = 255 * C[6]; }
+      else { const E = B.surface(q[p], q[p + 1], q[p + 2], q[p + 3], q[p + 4], q[p + 5]); for (let ch = 0; ch < 3; ch++) out[o++] = enc(E[ch]); out[o++] = 255 * E[3]; }
+      if (!(i % 600)) yield i / n;
     }
     return out;
   }
+  // percorre os vértices e numera as amostras distintas: slot[v] = posição da amostra no arquivo
+  walk() {
+    const kind = [], at = [], keys = new Map(), slot = new Uint32Array(this.total); let size = 0, v = 0;
+    for (const c of this.list) {
+      const P = c.p, N = c.n, R = c.probe; let lx = NaN, ly = 0, lz = 0, ls = 0;
+      for (let i = 0; i < c.count; i++, v++) {
+        const a = i * 3, px = R[a];
+        if (px === px) {
+          if (px !== lx || R[a + 1] !== ly || R[a + 2] !== lz) { lx = px; ly = R[a + 1]; lz = R[a + 2]; const k = 1e15 + hash3(Math.round(lx * 2), Math.round(ly * 2), Math.round(lz * 2)); let s = keys.get(k); if (s === undefined) { s = size; keys.set(k, s); kind.push(1); at.push(lx, ly, lz, 0, 0, 0); size += 19; } ls = s; }
+          slot[v] = ls;
+        } else {
+          const n = (Math.round(N[a] * 4) + 4) * 81 + (Math.round(N[a + 1] * 4) + 4) * 9 + Math.round(N[a + 2] * 4) + 4, k = hash3(Math.round(P[a] * 4), Math.round(P[a + 1] * 4), Math.round(P[a + 2] * 4)) * 729 + n; let s = keys.get(k);
+          if (s === undefined) { s = size; keys.set(k, s); kind.push(0); at.push(P[a], P[a + 1], P[a + 2], N[a], N[a + 1], N[a + 2]); size += 4; } slot[v] = s;
+        }
+      }
+    }
+    return { kind, at, slot, size };
+  }
+  expand(data) {
+    const { slot, size } = this.walk(); if (size !== data.length) return null;
+    const out = new Uint8Array(this.total * 4), LIN = Float32Array.from({ length: 256 }, (_, i) => (i / 255) ** 2); let v = 0;
+    for (const c of this.list) for (let i = 0; i < c.count; i++, v++) {
+      const s = slot[v], o = v * 4;
+      if (c.probe[i * 3] !== c.probe[i * 3]) { out[o] = data[s]; out[o + 1] = data[s + 1]; out[o + 2] = data[s + 2]; out[o + 3] = data[s + 3]; continue; }
+      const nx = c.n[i * 3], ny = c.n[i * 3 + 1], nz = c.n[i * 3 + 2], a = s + (nx > 0 ? 0 : 3), b = s + (ny > 0 ? 6 : 9), d = s + (nz > 0 ? 12 : 15), X = nx * nx, Y = ny * ny, Z = nz * nz;
+      for (let h = 0; h < 3; h++) out[o + h] = Math.round(255 * Math.sqrt(X * LIN[data[a + h]] + Y * LIN[data[b + h]] + Z * LIN[data[d + h]])); out[o + 3] = data[s + 18];
+    }
+    return out;
+  }
+  *bake(sky, o) { const it = this.samples(sky, o); let r; while (!(r = it.next()).done) yield r.value; return this.expand(r.value); }
 }
+const hash3 = (x, y, z) => ((x + 8192) * 16384 + (z + 8192)) * 8192 + (y + 1024);
 
 export class Baker {
   constructor(b, sky, rays, bounces) { this.b = b; this.sky = sky; this.rays = rays; this.bounces = bounces; this.r = rng(99); this.hit = [0, 0, 0, 0, 0, 0]; this.L = [0, 0, 0]; }
@@ -273,7 +295,19 @@ export class Baker {
       if ((bits[q >>> 5] >>> (q & 31)) & 1) { const h = this.hit; h[0] = x + dx * t; h[1] = y + dy * t; h[2] = z + dz * t; h[3] = ax === 0 ? -si : 0; h[4] = ax === 1 ? -sj : 0; h[5] = ax === 2 ? -sk : 0; return 1; }
     }
   }
-  sun(x, y, z) { const s = this.sky.sun; return this.trace(x, y, z, s[0], s[1], s[2], 140) ? 0 : 1; }
+  // corpos dos prédios (caixas) fora da grade de voxels: mesma convenção de trace()
+  solid(x, y, z, dx, dy, dz, max) {
+    let best = max, ax = -1, sg = 0; const S = this.b.solids; if (!S) return 0;
+    for (const q of S) {
+      let t0 = 0, t1 = best, a = -1, g = 0;
+      const ax0 = (q.x0 - x) / dx, ax1 = (q.x1 - x) / dx; if (dx) { const n = Math.min(ax0, ax1), f = Math.max(ax0, ax1); if (n > t0) { t0 = n; a = 0; g = dx > 0 ? -1 : 1; } if (f < t1) t1 = f; } else if (x < q.x0 || x > q.x1) continue; if (t0 > t1) continue;
+      const az0 = (q.z0 - z) / dz, az1 = (q.z1 - z) / dz; if (dz) { const n = Math.min(az0, az1), f = Math.max(az0, az1); if (n > t0) { t0 = n; a = 2; g = dz > 0 ? -1 : 1; } if (f < t1) t1 = f; } else if (z < q.z0 || z > q.z1) continue; if (t0 > t1) continue;
+      const ay0 = (q.y0 - y) / dy, ay1 = (q.y1 - y) / dy; if (dy) { const n = Math.min(ay0, ay1), f = Math.max(ay0, ay1); if (n > t0) { t0 = n; a = 1; g = dy > 0 ? -1 : 1; } if (f < t1) t1 = f; } else if (y < q.y0 || y > q.y1) continue; if (t0 > t1 || a < 0) continue;
+      best = t0; ax = a; sg = g;
+    }
+    if (ax < 0) return 0; const h = this.hit; h[0] = x + dx * best; h[1] = y + dy * best; h[2] = z + dz * best; h[3] = ax === 0 ? sg : 0; h[4] = ax === 1 ? sg : 0; h[5] = ax === 2 ? sg : 0; return 1;
+  }
+  sun(x, y, z) { const s = this.sky.sun; return this.trace(x, y, z, s[0], s[1], s[2], 140) || this.solid(x, y, z, s[0], s[1], s[2], 900) ? 0 : 1; }
   lamps(x, y, z, nx, ny, nz, out) {
     for (const l of this.b.lights) {
       const dx = l.x - x, dy = l.y - y, dz = l.z - z, d2 = dx * dx + dy * dy + dz * dz; if (d2 > 200) continue;
@@ -296,7 +330,7 @@ export class Baker {
       cosDir(nx, ny, nz, T, U, (a + r()) / m, (c + r()) / m);
       let px = x, py = y, pz = z, w = 1;
       for (let k = 0; ; k++) {
-        if (!this.trace(px, py, pz, dir[0], dir[1], dir[2], 90)) { const s = this.sky.radiance(dir[0], dir[1], dir[2], this.L); E[0] += w * s[0]; E[1] += w * s[1]; E[2] += w * s[2]; break; }
+        if (!this.trace(px, py, pz, dir[0], dir[1], dir[2], 90) && !this.solid(px, py, pz, dir[0], dir[1], dir[2], 260)) { const s = this.sky.radiance(dir[0], dir[1], dir[2], this.L); E[0] += w * s[0]; E[1] += w * s[1]; E[2] += w * s[2]; break; }
         const h = this.hit, h0 = h[3], h1 = h[4], h2 = h[5], qx = h[0] + h0 * .06, qy = h[1] + h1 * .06, qz = h[2] + h2 * .06; w *= alb;
         const cs = h0 * S[0] + h1 * S[1] + h2 * S[2], e = [0, 0, 0];
         if (cs > 0 && this.sun(qx, qy, qz)) { e[0] += I[0] * cs; e[1] += I[1] * cs; e[2] += I[2] * cs; }
