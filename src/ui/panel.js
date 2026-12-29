@@ -1,6 +1,6 @@
 // Painel digital do guidão: o único menu do jogo. Tela refletiva clara, como a dos ciclocomputadores,
 // para ser lida ao sol; na pista ela apaga e sobra só o monograma.
-import { THEMES } from '../core/config.js';
+import { THEMES, GAME } from '../core/config.js';
 import { FONT, drawLogo, drawMark, logo, nameLines } from './brand.js';
 
 const W = 1024, H = 768, M = 20, HEAD = 128;
@@ -113,6 +113,7 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
   };
 
   // ---------- telas ----------
+  const BUILD = `${GAME.stage} · BUILD ${GAME.build}`;
   const screens = {
     // Painel visto de cima da bike, antes da largada: o menu só abre quando tocam nele.
     standby() {
@@ -120,7 +121,8 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
       rect(M, 320, W - 2 * M, 250, C.ink);
       text(desktop ? 'Segure o mouse' : 'Segure a tela', W / 2, 430, 86, C.light, { align: 'center', weight: 800, max: W - 90 });
       text('para saltar', W / 2, 530, 86, theme.accent, { align: 'center', weight: 800, max: W - 90 });
-      text('Toque no painel: menu', W / 2, 690, 62, C.ink, { align: 'center', max: W - 60 });
+      text('Toque no painel: menu', W / 2, 662, 62, C.ink, { align: 'center', max: W - 60 });
+      text(BUILD, W / 2, 736, 46, C.mute, { align: 'center', weight: 700 });
     },
     home() {
       if (!drawLogo(g, M + 2, 10, 346, C.ink)) {
@@ -254,6 +256,7 @@ export function createPanel({ THREE, store, music, audio, level, onAction }) {
 
     ajustes() {
       header('Ajustes');
+      text(BUILD, W - M - 4, 82, 40, C.mute, { align: 'right', weight: 700 });
       text('Volume dos sons', M + 8, 178, 46, C.ink);
       speaker(M + 12, 238, C.ink);
       slider(124, 190, W - 124 - M - 8, 150, audio.volume ?? 1, (v) => audio.setVolume?.(v), 'svol');
